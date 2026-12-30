@@ -38,12 +38,19 @@ service cloud.firestore {
 
     function isAdmin() {
       return isBootstrappedAdmin() || (
-        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      ) || (
+        isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in [
+          'super_admin',
+          'admin_kwarcab'
+        ] &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'disetujui'
       );
     }
 
     function isStaffReviewer() {
-      return isVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in [
           'super_admin',
           'admin_kwarcab',
@@ -51,6 +58,12 @@ service cloud.firestore {
           'kwarran'
         ] &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'disetujui';
+    }
+
+    function isAppMember() {
+      return isAdmin() || (
+        isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+      );
     }
 
     function isOptString(data, field, maxLen) {
@@ -98,6 +111,11 @@ service cloud.firestore {
           'gudepNomor',
           'namaPangkalan',
           'golonganPenilai',
+          'username',
+          'createdBy',
+          'approvedBy',
+          'approvedAt',
+          'rejectionNote',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -109,6 +127,11 @@ service cloud.firestore {
         isOptString(data, 'gudepNomor', 40) &&
         isOptString(data, 'namaPangkalan', 120) &&
         (!('golonganPenilai' in data) || isValidGolongan(data.golonganPenilai)) &&
+        isOptString(data, 'username', 64) &&
+        (!('createdBy' in data) || data.createdBy in ['self_register', 'super_admin']) &&
+        isOptString(data, 'approvedBy', 120) &&
+        isOptString(data, 'approvedAt', 32) &&
+        isOptString(data, 'rejectionNote', 300) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -418,13 +441,121 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidParticipant(data) {
+      return data.keys().hasAll([
+        'id',
+        'noRegistrasi',
+        'namaLengkap',
+        'gender',
+        'golongan',
+        'status',
+        'ownerUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'masterId',
+          'idInduk',
+          'batchId',
+          'batchCode',
+          'batchNumber',
+          'noRegistrasi',
+          'namaLengkap',
+          'gender',
+          'tempatLahir',
+          'tanggalLahir',
+          'golongan',
+          'ntaKta',
+          'kwarran',
+          'gudepNomor',
+          'namaPangkalan',
+          'namaPembina',
+          'noHpPembina',
+          'tanggalDaftar',
+          'registeredByAccountId',
+          'assignedAdminAssessorId',
+          'status',
+          'adminEvaluations',
+          'adminReviewer',
+          'adminReviewDate',
+          'adminSummaryNote',
+          'interviewEvaluations',
+          'interviewReviewer',
+          'interviewReviewDate',
+          'interviewSummaryNote',
+          'interviewAverage',
+          'klarifikasiNote',
+          'gelarKaryaJudul',
+          'nomorSk',
+          'nomorSertifikat',
+          'nomorIdPelantikan',
+          'sesiPelantikan',
+          'tanggalPelantikan',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isOptString(data, 'masterId', 128) &&
+        isOptString(data, 'idInduk', 40) &&
+        isOptString(data, 'batchId', 64) &&
+        isOptString(data, 'batchCode', 24) &&
+        (!('batchNumber' in data) || data.batchNumber in [1, 2]) &&
+        data.noRegistrasi is string && data.noRegistrasi.size() >= 1 && data.noRegistrasi.size() <= 40 &&
+        data.namaLengkap is string && data.namaLengkap.size() >= 1 && data.namaLengkap.size() <= 120 &&
+        data.gender in ['Putra', 'Putri'] &&
+        isOptString(data, 'tempatLahir', 80) &&
+        isOptString(data, 'tanggalLahir', 10) &&
+        isValidGolongan(data.golongan) &&
+        isOptString(data, 'ntaKta', 40) &&
+        isOptString(data, 'kwarran', 64) &&
+        isOptString(data, 'gudepNomor', 40) &&
+        isOptString(data, 'namaPangkalan', 140) &&
+        isOptString(data, 'namaPembina', 120) &&
+        isOptString(data, 'noHpPembina', 32) &&
+        isOptString(data, 'tanggalDaftar', 10) &&
+        isOptString(data, 'registeredByAccountId', 128) &&
+        isOptString(data, 'assignedAdminAssessorId', 128) &&
+        isValidParticipantStatus(data.status) &&
+        (!('adminEvaluations' in data) || data.adminEvaluations is map) &&
+        isOptString(data, 'adminReviewer', 120) &&
+        isOptString(data, 'adminReviewDate', 32) &&
+        isOptString(data, 'adminSummaryNote', 500) &&
+        (!('interviewEvaluations' in data) || data.interviewEvaluations is map) &&
+        isOptString(data, 'interviewReviewer', 120) &&
+        isOptString(data, 'interviewReviewDate', 32) &&
+        isOptString(data, 'interviewSummaryNote', 500) &&
+        isOptNumber(data, 'interviewAverage', 0, 100) &&
+        isOptString(data, 'klarifikasiNote', 500) &&
+        isOptString(data, 'gelarKaryaJudul', 200) &&
+        isOptString(data, 'nomorSk', 80) &&
+        isOptString(data, 'nomorSertifikat', 80) &&
+        isOptString(data, 'nomorIdPelantikan', 64) &&
+        isOptString(data, 'sesiPelantikan', 64) &&
+        isOptString(data, 'tanggalPelantikan', 10) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['id', 'kind', 'payload', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'kind', 'payload', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.kind in ['stages', 'registrationLock', 'appSettings'] &&
+        data.payload is map &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
     // === Collection Rules ===
 
     // 1. User RBAC Profiles (non-PII)
     match /users/{uid} {
-      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(uid) && isVerified() &&
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin() || isStaffReviewer());
+      allow list: if isAdmin() || isStaffReviewer();
+      allow create: if isValidId(uid) && isSignedIn() &&
         isValidUserProfile(incoming()) &&
         incoming().uid == uid &&
         incoming().createdAt == request.time &&
@@ -436,7 +567,7 @@ service cloud.firestore {
             incoming().status == 'menunggu'
           )
         );
-      allow update: if isValidId(uid) && isVerified() &&
+      allow update: if isValidId(uid) && isSignedIn() &&
         isValidUserProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
@@ -453,9 +584,9 @@ service cloud.firestore {
 
       // 1b. Isolated PII subcollection
       match /private/info {
-        allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+        allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
         allow list: if false;
-        allow create, update: if isValidId(uid) && isVerified() &&
+        allow create, update: if isValidId(uid) && isSignedIn() &&
           isValidUserPrivateInfo(incoming()) &&
           incoming().uid == uid &&
           incoming().updatedAt == request.time &&
@@ -466,15 +597,15 @@ service cloud.firestore {
 
     // 2. Trusted Admins Directory
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow create, update, delete: if isValidId(uid) && isBootstrappedAdmin();
     }
 
     // 2b. Selection Batches (Batch 1 & Batch 2 per year, Super Admin / Admin managed)
     match /selectionBatches/{batchId} {
-      allow get: if isValidId(batchId) && isVerified() && (isAdmin() || isStaffReviewer());
-      allow list: if isVerified() && (isAdmin() || isStaffReviewer());
+      allow get: if isValidId(batchId) && isAppMember();
+      allow list: if isAppMember();
       allow create: if isValidId(batchId) && isAdmin() &&
         isValidSelectionBatch(incoming()) &&
         incoming().id == batchId &&
@@ -496,13 +627,13 @@ service cloud.firestore {
 
     // 3. Database Induk — Permanent Individual Profiles
     match /garudaMaster/{masterId} {
-      allow get: if isValidId(masterId) && isVerified() && (
+      allow get: if isValidId(masterId) && isSignedIn() && (
         isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
       );
-      allow list: if isVerified() && (
-        isAdmin() || resource.data.ownerUid == request.auth.uid
+      allow list: if isSignedIn() && (
+        isAdmin() || isStaffReviewer() || resource.data.ownerUid == request.auth.uid
       );
-      allow create: if isValidId(masterId) && isVerified() &&
+      allow create: if isValidId(masterId) && isSignedIn() &&
         isValidGarudaMaster(incoming()) &&
         incoming().id == masterId &&
         incoming().ownerUid == request.auth.uid &&
@@ -512,7 +643,7 @@ service cloud.firestore {
           isAdmin() ||
           incoming().verificationStatus == 'perlu_verifikasi'
         );
-      allow update: if isValidId(masterId) && isVerified() &&
+      allow update: if isValidId(masterId) && isSignedIn() &&
         isValidGarudaMaster(incoming()) &&
         incoming().id == existing().id &&
         incoming().idInduk == existing().idInduk &&
@@ -543,13 +674,13 @@ service cloud.firestore {
 
     // 4. Period Participation Records (linked strictly to one existing garudaMaster)
     match /garudaParticipation/{participationId} {
-      allow get: if isValidId(participationId) && isVerified() && (
+      allow get: if isValidId(participationId) && isSignedIn() && (
         isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
       );
-      allow list: if isVerified() && (
-        isAdmin() || resource.data.ownerUid == request.auth.uid
+      allow list: if isSignedIn() && (
+        isAdmin() || isStaffReviewer() || resource.data.ownerUid == request.auth.uid
       );
-      allow create: if isValidId(participationId) && isVerified() &&
+      allow create: if isValidId(participationId) && isSignedIn() &&
         isValidGarudaParticipation(incoming()) &&
         incoming().id == participationId &&
         incoming().ownerUid == request.auth.uid &&
@@ -557,7 +688,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/garudaMaster/$(incoming().masterId)) &&
         (isAdmin() || incoming().isArchivedPeriod == false);
-      allow update: if isValidId(participationId) && isVerified() &&
+      allow update: if isValidId(participationId) && isSignedIn() &&
         isValidGarudaParticipation(incoming()) &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
@@ -567,7 +698,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           // Admin Kwarcab / Super Admin may re-link masterId during verified duplicate merge or update statuses
-          isAdmin() || (
+          isAdmin() || isStaffReviewer() || (
             existing().isArchivedPeriod == false &&
             existing().ownerUid == request.auth.uid &&
             incoming().masterId == existing().masterId &&
@@ -591,13 +722,13 @@ service cloud.firestore {
 
     // 5. Duplicate Detection & Manual Verification Reports
     match /duplicateReports/{reportId} {
-      allow get: if isValidId(reportId) && isVerified() && (
+      allow get: if isValidId(reportId) && isSignedIn() && (
         isAdmin() || existing().ownerUid == request.auth.uid
       );
-      allow list: if isVerified() && (
+      allow list: if isSignedIn() && (
         isAdmin() || resource.data.ownerUid == request.auth.uid
       );
-      allow create: if isValidId(reportId) && isVerified() &&
+      allow create: if isValidId(reportId) && isSignedIn() &&
         isValidDuplicateReport(incoming()) &&
         incoming().id == reportId &&
         incoming().ownerUid == request.auth.uid &&
@@ -627,7 +758,7 @@ service cloud.firestore {
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(logId) && isVerified() &&
+      allow create: if isValidId(logId) && isSignedIn() &&
         isValidAuditLog(incoming()) &&
         incoming().id == logId &&
         incoming().actorUid == request.auth.uid &&
@@ -637,9 +768,7 @@ service cloud.firestore {
 
     // 7. Global Sync Revision Pointer (realtime cross-account delete/clear signal)
     match /syncState/{stateId} {
-      allow get: if isValidId(stateId) && isVerified() && (
-        isAdmin() || isStaffReviewer() || existing().updatedByUid == request.auth.uid
-      );
+      allow get: if isValidId(stateId) && isAppMember();
       allow list: if false;
       allow create: if isValidId(stateId) && isAdmin() &&
         isValidSyncState(incoming()) &&
@@ -659,6 +788,62 @@ service cloud.firestore {
           'updatedByUid',
           'updatedAt'
         ]);
+      allow delete: if false;
+    }
+
+    // 8. Active Participants (realtime cross-device sync)
+    match /participants/{participantId} {
+      allow get: if isValidId(participantId) && isSignedIn() && (
+        isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || isStaffReviewer() || resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(participantId) && isSignedIn() &&
+        isValidParticipant(incoming()) &&
+        incoming().id == participantId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(participantId) && isSignedIn() &&
+        isValidParticipant(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() || isStaffReviewer() || (
+            existing().ownerUid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap',
+              'tempatLahir',
+              'tanggalLahir',
+              'ntaKta',
+              'kwarran',
+              'gudepNomor',
+              'namaPangkalan',
+              'namaPembina',
+              'noHpPembina',
+              'adminEvaluations',
+              'gelarKaryaJudul',
+              'klarifikasiNote',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(participantId) && isAdmin();
+    }
+
+    // 9. Global Non-PII App Config (stages, registrationLock, appSettings)
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId) && isAppMember();
+      allow list: if false;
+      allow create, update: if isValidId(configId) && isAdmin() &&
+        isValidAppConfig(incoming()) &&
+        incoming().id == configId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
       allow delete: if false;
     }
   }

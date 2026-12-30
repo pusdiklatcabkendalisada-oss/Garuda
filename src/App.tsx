@@ -66,13 +66,21 @@ import {
   deleteBatchFromFirestore,
   deleteDuplicateReportFromFirestore,
   deleteMasterFromFirestore,
+  deleteParticipantFromFirestore,
   deleteParticipationFromFirestore,
+  fetchUserProfileFromFirestore,
+  isBootstrappedAdminEmail,
+  pushAppConfigToFirestore,
   pushAuditLogToFirestore,
   pushBatchToFirestore,
   pushDuplicateReportToFirestore,
   pushMasterToFirestore,
+  pushParticipantToFirestore,
   pushParticipationToFirestore,
+  resendFirebaseVerificationEmail,
+  signOutFirebase,
   subscribeToRealtimeFirestore,
+  updateUserProfileInFirestore,
 } from './lib/firebase';
 import {
   broadcastSliceUpdate,
@@ -262,6 +270,8 @@ export default function App() {
   const [clearSampleModalOpen, setClearSampleModalOpen] = useState(false);
   const [databaseBatchFilter, setDatabaseBatchFilter] = useState<string>('semua');
   const [toast, setToast] = useState<string | null>(null);
+  const [fbEmailUnverified, setFbEmailUnverified] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
 
   const activeBatch = batches.find((b) => b.status === 'aktif') || null;
   const pelantikanDate =
@@ -274,12 +284,14 @@ export default function App() {
   const skipFirestorePushRef = useRef<Set<SyncSliceKey>>(new Set());
   const skipBroadcastRef = useRef<Set<SyncSliceKey>>(new Set());
   const prevDocsForFirestoreRef = useRef<{
+    participants: Map<string, string>;
     batches: Map<string, string>;
     garudaMasters: Map<string, string>;
     garudaParticipations: Map<string, string>;
     duplicateReports: Map<string, string>;
     auditLogs: Set<string>;
   }>({
+    participants: new Map(),
     batches: new Map(),
     garudaMasters: new Map(),
     garudaParticipations: new Map(),
@@ -287,11 +299,13 @@ export default function App() {
     auditLogs: new Set(),
   });
   const hasRemoteNonEmptyRef = useRef<{
+    participants: boolean;
     batches: boolean;
     garudaMasters: boolean;
     garudaParticipations: boolean;
     duplicateReports: boolean;
   }>({
+    participants: false,
     batches: false,
     garudaMasters: false,
     garudaParticipations: false,
@@ -324,18 +338,21 @@ export default function App() {
       // ignore storage errors
     }
     hasRemoteNonEmptyRef.current = {
+      participants: true,
       batches: true,
       garudaMasters: true,
       garudaParticipations: true,
       duplicateReports: true,
     };
     prevDocsForFirestoreRef.current = {
+      participants: new Map(),
       batches: new Map(),
       garudaMasters: new Map(),
       garudaParticipations: new Map(),
       duplicateReports: new Map(),
       auditLogs: new Set(),
     };
+    skipFirestorePushRef.current.add('participants');
     skipFirestorePushRef.current.add('batches');
     skipFirestorePushRef.current.add('garudaMasters');
     skipFirestorePushRef.current.add('garudaParticipations');
@@ -427,15 +444,55 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Subscribe to Cloud Firestore real-time onSnapshot listeners when signed in with Google
+  // Subscribe to Cloud Firestore real-time onSnapshot listeners when signed in via Firebase Auth
   useEffect(() => {
     let unsubFirestore: (() => void) | null = null;
+    let cancelled = false;
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
       if (unsubFirestore) {
         unsubFirestore();
         unsubFirestore = null;
       }
-      if (!fbUser || !fbUser.emailVerified) return;
+      if (!fbUser) {
+        setFbEmailUnverified(false);
+        return;
+      }
+      setFbEmailUnverified(!fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email));
+
+      // Auto-restore persisted Firebase Auth session (Email/Password or Google)
+      void (async () => {
+        try {
+          let profile = await fetchUserProfileFromFirestore(fbUser.uid);
+          if (!profile && isBootstrappedAdminEmail(fbUser.email)) {
+            profile = {
+              id: fbUser.uid,
+              nama: fbUser.displayName || 'Super Admin Kwarcab',
+              username: (fbUser.email || 'admin').split('@')[0],
+              email: fbUser.email || '',
+              password: '',
+              role: 'super_admin',
+              status: 'disetujui',
+              createdBy: 'super_admin',
+              createdAt: new Date().toISOString().slice(0, 10),
+            };
+          }
+          if (profile && !cancelled) {
+            const resolved = profile;
+            setAccounts((prev) => {
+              const exists = prev.some((a) => a.id === resolved.id);
+              if (exists) {
+                return prev.map((a) =>
+                  a.id === resolved.id ? { ...a, ...resolved, email: resolved.email || a.email } : a
+                );
+              }
+              return [resolved, ...prev];
+            });
+            setCurrentUserId((prev) => prev || resolved.id);
+          }
+        } catch (err) {
+          console.warn('Firestore session restore skipped:', err);
+        }
+      })();
 
       unsubFirestore = subscribeToRealtimeFirestore({
         onSyncStateSnapshot: (remoteState, hasPendingWrites, fromCache) => {
@@ -443,6 +500,87 @@ export default function App() {
           if (remoteState.clearRevision > lastAppliedClearRevRef.current) {
             applyRemoteClearLocally(remoteState.clearRevision, remoteState.lastClearedByName);
           }
+        },
+        onParticipantsSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const allowEmpty =
+            hasRemoteNonEmptyRef.current.participants || lastAppliedClearRevRef.current > 0;
+          if (remote.length === 0 && !allowEmpty) return;
+          if (remote.length > 0) hasRemoteNonEmptyRef.current.participants = true;
+
+          prevDocsForFirestoreRef.current.participants = new Map(
+            remote.map((p) => [p.id, JSON.stringify(p)])
+          );
+          setParticipants((prev) => {
+            const prevJson = JSON.stringify(prev);
+            const nextJson = JSON.stringify(remote);
+            if (nextJson === prevJson) return prev;
+            skipFirestorePushRef.current.add('participants');
+            setSelectedParticipant((prevSel) =>
+              prevSel ? remote.find((p) => p.id === prevSel.id) || null : null
+            );
+            notifyRemoteUpdate(
+              remote.length < prev.length
+                ? 'Penghapusan data peserta disinkronkan secara realtime.'
+                : 'Data peserta disinkronkan dari Cloud Firestore.'
+            );
+            return remote;
+          });
+        },
+        onUsersSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache || remote.length === 0) return;
+          setAccounts((prev) => {
+            const prevById = new Map(prev.map((a) => [a.id, a]));
+            const merged = remote.map((r) => {
+              const existing = prevById.get(r.id);
+              return existing
+                ? {
+                    ...existing,
+                    ...r,
+                    email: r.email || existing.email,
+                    noHp: r.noHp || existing.noHp,
+                  }
+                : r;
+            });
+            // If non-staff only receives own doc, keep existing list entries intact
+            let nextList = merged;
+            if (remote.length === 1 && prev.length > 1) {
+              const single = merged[0];
+              nextList = prev.some((a) => a.id === single.id)
+                ? prev.map((a) => (a.id === single.id ? single : a))
+                : [single, ...prev];
+            }
+            if (JSON.stringify(nextList) === JSON.stringify(prev)) return prev;
+            return nextList;
+          });
+        },
+        onStagesSnapshot: (remote, fromCache) => {
+          if (fromCache) return;
+          setStages((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(remote)) return prev;
+            skipFirestorePushRef.current.add('stages');
+            notifyRemoteUpdate('Jadwal tahapan disinkronkan dari Cloud Firestore.');
+            return remote;
+          });
+        },
+        onRegistrationLockSnapshot: (remote, fromCache) => {
+          if (fromCache) return;
+          setRegistrationLock((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(remote)) return prev;
+            skipFirestorePushRef.current.add('registrationLock');
+            notifyRemoteUpdate('Status pendaftaran disinkronkan dari Cloud Firestore.');
+            return remote;
+          });
+        },
+        onAppSettingsSnapshot: (remote, fromCache) => {
+          if (fromCache) return;
+          setAppSettings((prev) => {
+            const merged = { ...prev, ...remote };
+            if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
+            skipFirestorePushRef.current.add('appSettings');
+            notifyRemoteUpdate('Pengaturan aplikasi disinkronkan dari Cloud Firestore.');
+            return merged;
+          });
         },
         onBatchesSnapshot: (remote, hasPendingWrites, fromCache) => {
           if (hasPendingWrites || fromCache) return;
@@ -578,6 +716,7 @@ export default function App() {
     });
 
     return () => {
+      cancelled = true;
       unsubAuth();
       if (unsubFirestore) unsubFirestore();
     };
@@ -617,6 +756,7 @@ export default function App() {
       appSettings: JSON.stringify(appSettings),
     };
     prevDocsForFirestoreRef.current = {
+      participants: new Map(participants.map((p) => [p.id, JSON.stringify(p)])),
       batches: new Map(batches.map((b) => [b.id, JSON.stringify(b)])),
       garudaMasters: new Map(garudaMasters.map((m) => [m.id, JSON.stringify(m)])),
       garudaParticipations: new Map(garudaParticipations.map((p) => [p.id, JSON.stringify(p)])),
@@ -638,18 +778,54 @@ export default function App() {
   useEffect(() => {
     persistAndBroadcast(STORAGE_KEY_APP_SETTINGS, 'appSettings', appSettings);
     document.title = `${appSettings.appName} — ${appSettings.organizationName}`;
+    if (!isMountedRef.current) return;
+    if (skipFirestorePushRef.current.delete('appSettings')) return;
+    if (!auth.currentUser) return;
+    if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
+    void pushAppConfigToFirestore(
+      'appSettings',
+      appSettings as unknown as Record<string, unknown>
+    );
   }, [appSettings]);
 
   useEffect(() => {
     persistAndBroadcast(STORAGE_KEY_PARTICIPANTS, 'participants', participants);
+    if (!isMountedRef.current) return;
+    const nextMap = new Map<string, string>(participants.map((p) => [p.id, JSON.stringify(p)]));
+    if (skipFirestorePushRef.current.delete('participants')) {
+      prevDocsForFirestoreRef.current.participants = nextMap;
+      return;
+    }
+    if (!auth.currentUser) return;
+    const prevMap = prevDocsForFirestoreRef.current.participants;
+    for (const p of participants) {
+      if (prevMap.get(p.id) !== nextMap.get(p.id)) void pushParticipantToFirestore(p);
+    }
+    for (const oldId of prevMap.keys()) {
+      if (!nextMap.has(oldId)) void deleteParticipantFromFirestore(oldId);
+    }
+    prevDocsForFirestoreRef.current.participants = nextMap;
   }, [participants]);
 
   useEffect(() => {
     persistAndBroadcast(STORAGE_KEY_STAGES, 'stages', stages);
+    if (!isMountedRef.current) return;
+    if (skipFirestorePushRef.current.delete('stages')) return;
+    if (!auth.currentUser) return;
+    if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
+    void pushAppConfigToFirestore('stages', { items: stages });
   }, [stages]);
 
   useEffect(() => {
     persistAndBroadcast(STORAGE_KEY_LOCK, 'registrationLock', registrationLock);
+    if (!isMountedRef.current) return;
+    if (skipFirestorePushRef.current.delete('registrationLock')) return;
+    if (!auth.currentUser) return;
+    if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
+    void pushAppConfigToFirestore(
+      'registrationLock',
+      registrationLock as unknown as Record<string, unknown>
+    );
   }, [registrationLock]);
 
   useEffect(() => {
@@ -660,7 +836,7 @@ export default function App() {
       prevDocsForFirestoreRef.current.garudaMasters = nextMap;
       return;
     }
-    if (!auth.currentUser?.emailVerified) return;
+    if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.garudaMasters;
     for (const m of garudaMasters) {
       if (prevMap.get(m.id) !== nextMap.get(m.id)) void pushMasterToFirestore(m);
@@ -681,7 +857,7 @@ export default function App() {
       prevDocsForFirestoreRef.current.garudaParticipations = nextMap;
       return;
     }
-    if (!auth.currentUser?.emailVerified) return;
+    if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.garudaParticipations;
     for (const p of garudaParticipations) {
       if (prevMap.get(p.id) !== nextMap.get(p.id)) void pushParticipationToFirestore(p);
@@ -700,7 +876,7 @@ export default function App() {
       prevDocsForFirestoreRef.current.duplicateReports = nextMap;
       return;
     }
-    if (!auth.currentUser?.emailVerified) return;
+    if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.duplicateReports;
     for (const r of duplicateReports) {
       if (prevMap.get(r.id) !== nextMap.get(r.id)) void pushDuplicateReportToFirestore(r);
@@ -719,7 +895,7 @@ export default function App() {
       prevDocsForFirestoreRef.current.auditLogs = nextSet;
       return;
     }
-    if (!auth.currentUser?.emailVerified) return;
+    if (!auth.currentUser) return;
     const prevSet = prevDocsForFirestoreRef.current.auditLogs;
     for (const l of auditLogs) {
       if (!prevSet.has(l.id)) void pushAuditLogToFirestore(l);
@@ -735,7 +911,7 @@ export default function App() {
       prevDocsForFirestoreRef.current.batches = nextMap;
       return;
     }
-    if (!auth.currentUser?.emailVerified) return;
+    if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.batches;
     for (const b of batches) {
       if (prevMap.get(b.id) !== nextMap.get(b.id)) void pushBatchToFirestore(b);
@@ -793,10 +969,21 @@ export default function App() {
     setMobileMenuOpen(false);
     setDatabaseBatchFilter('semua');
     setLoginPageMode('login');
+    setFbEmailUnverified(false);
+    void signOutFirebase();
     setToast('Anda telah keluar dari akun.');
   }
 
   function handleLoginSuccess(account: UserAccount) {
+    setAccounts((prev) => {
+      const exists = prev.some((a) => a.id === account.id);
+      if (exists) {
+        return prev.map((a) =>
+          a.id === account.id ? { ...a, ...account, email: account.email || a.email } : a
+        );
+      }
+      return [account, ...prev];
+    });
     setCurrentUserId(account.id);
     setDatabaseBatchFilter('semua');
     if (account.kwarran) {
@@ -815,7 +1002,7 @@ export default function App() {
   }
 
   function handleRegisterGudep(account: UserAccount) {
-    setAccounts((prev) => [account, ...prev]);
+    setAccounts((prev) => [account, ...prev.filter((a) => a.id !== account.id)]);
     setToast(
       `Akun Gudep ${account.namaPangkalan} berhasil dibuat. Simpan bukti pendaftaran Anda.`
     );
@@ -823,7 +1010,40 @@ export default function App() {
 
   function handleCreateNonGudepAccount(account: UserAccount) {
     setAccounts((prev) => [account, ...prev]);
-    setToast(`Akun ${ROLE_MAP[account.role].name} atas nama ${account.nama} berhasil dibuat.`);
+    setToast(
+      `Data ${ROLE_MAP[account.role].name} atas nama ${account.nama} dicatat lokal. Untuk akses realtime lintas perangkat, minta pengguna masuk dengan Akun Google lalu tetapkan perannya di tabel.`
+    );
+  }
+
+  function handleUpdateAccountRole(accountId: string, nextRole: UserRole) {
+    const approvedBy = currentUser?.nama || 'Super Admin Kwarcab';
+    const approvedAt = new Date().toISOString().slice(0, 10);
+    setAccounts((prev) =>
+      prev.map((a) =>
+        a.id === accountId
+          ? {
+              ...a,
+              role: nextRole,
+              status: 'disetujui',
+              approvedBy,
+              approvedAt,
+              rejectionNote: undefined,
+            }
+          : a
+      )
+    );
+    if (auth.currentUser) {
+      void updateUserProfileInFirestore(accountId, {
+        role: nextRole,
+        status: 'disetujui',
+        approvedBy,
+        approvedAt,
+      });
+    }
+    const target = accounts.find((a) => a.id === accountId);
+    setToast(
+      `Peran ${target?.nama || 'pengguna'} diperbarui ke ${ROLE_MAP[nextRole].name} dan langsung disinkronkan.`
+    );
   }
 
   function handleUpdateAccountStatus(
@@ -831,19 +1051,29 @@ export default function App() {
     status: AccountStatus,
     rejectionNote?: string
   ) {
+    const approvedBy = currentUser?.nama || 'Admin Kwarcab';
+    const approvedAt = new Date().toISOString().slice(0, 10);
     setAccounts((prev) =>
       prev.map((a) =>
         a.id === accountId
           ? {
               ...a,
               status,
-              approvedBy: currentUser?.nama || 'Admin Kwarcab',
-              approvedAt: new Date().toISOString().slice(0, 10),
+              approvedBy,
+              approvedAt,
               rejectionNote: status === 'ditolak' ? rejectionNote : undefined,
             }
           : a
       )
     );
+    if (auth.currentUser) {
+      void updateUserProfileInFirestore(accountId, {
+        status,
+        approvedBy,
+        approvedAt,
+        ...(status === 'ditolak' && rejectionNote ? { rejectionNote } : {}),
+      });
+    }
     const target = accounts.find((a) => a.id === accountId);
     setToast(
       status === 'disetujui'
@@ -857,6 +1087,9 @@ export default function App() {
     setAccounts((prev) =>
       prev.map((a) => (a.id === accountId ? { ...a, golonganPenilai: golongan } : a))
     );
+    if (auth.currentUser) {
+      void updateUserProfileInFirestore(accountId, { golonganPenilai: golongan });
+    }
     // Lepaskan penugasan peserta lama yang golongannya berbeda agar 1 pelatih tetap 1 golongan
     setParticipants((prev) =>
       prev.map((p) =>
@@ -1908,21 +2141,24 @@ export default function App() {
   function handleClearAllSampleData() {
     if (!currentUser || currentUser.role !== 'super_admin') return;
     const preservedAccounts = accounts.filter((a) => a.id === currentUser.id);
-    const hasGoogleAuth = Boolean(auth.currentUser?.emailVerified);
+    const hasFirebaseAuth = Boolean(auth.currentUser);
     // Cegah useEffect individual delete bertabrakan dengan batch clear di Firestore
-    if (hasGoogleAuth) {
+    if (hasFirebaseAuth) {
+      skipFirestorePushRef.current.add('participants');
       skipFirestorePushRef.current.add('batches');
       skipFirestorePushRef.current.add('garudaMasters');
       skipFirestorePushRef.current.add('garudaParticipations');
       skipFirestorePushRef.current.add('duplicateReports');
     }
     hasRemoteNonEmptyRef.current = {
+      participants: true,
       batches: true,
       garudaMasters: true,
       garudaParticipations: true,
       duplicateReports: true,
     };
     prevDocsForFirestoreRef.current = {
+      participants: new Map(),
       batches: new Map(),
       garudaMasters: new Map(),
       garudaParticipations: new Map(),
@@ -1954,7 +2190,7 @@ export default function App() {
       },
     ]);
 
-    if (hasGoogleAuth) {
+    if (hasFirebaseAuth) {
       setToast('Menghapus data di Cloud Firestore dan menyinkronkan ke semua akun...');
       void clearAllDataInFirestore(currentUser.nama)
         .then((res) => {
@@ -1971,12 +2207,12 @@ export default function App() {
         .catch((err) => {
           console.error('Clear Firestore failed:', err);
           setToast(
-            'Data lokal dikosongkan, namun penghapusan Cloud Firestore gagal. Pastikan akun Google admin terhubung.'
+            'Data lokal dikosongkan, namun penghapusan Cloud Firestore gagal. Pastikan email Super Admin sudah diverifikasi.'
           );
         });
     } else {
       setToast(
-        'Data contoh lokal dikosongkan. Hubungkan akun Google di Database Induk agar penghapusan tersinkronisasi realtime ke semua akun online.'
+        'Data contoh lokal dikosongkan. Masuk dengan Akun Google agar penghapusan tersinkronisasi realtime ke semua akun online.'
       );
     }
   }
@@ -1985,6 +2221,7 @@ export default function App() {
     if (role !== 'super_admin') return;
     lastAppliedClearRevRef.current = 0;
     hasRemoteNonEmptyRef.current = {
+      participants: false,
       batches: false,
       garudaMasters: false,
       garudaParticipations: false,
@@ -2259,6 +2496,52 @@ export default function App() {
           </div>
         </header>
 
+        {/* Email verification banner for bootstrapped Super Admin */}
+        {fbEmailUnverified && (
+          <div className="no-print px-4 sm:px-6 lg:px-8 py-3 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Verifikasi Email Super Admin:</strong> Buka tautan verifikasi yang dikirim ke{' '}
+              <span className="font-mono">{auth.currentUser?.email}</span> agar hak akses penuh
+              Cloud Firestore aktif di semua perangkat.
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={resendingVerify}
+                onClick={async () => {
+                  setResendingVerify(true);
+                  try {
+                    await resendFirebaseVerificationEmail();
+                    setToast('Email verifikasi berhasil dikirim ulang. Periksa kotak masuk/spam.');
+                  } catch {
+                    setToast('Gagal mengirim ulang email verifikasi. Coba beberapa saat lagi.');
+                  } finally {
+                    setResendingVerify(false);
+                  }
+                }}
+                className="font-semibold text-amber-900 underline cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                {resendingVerify ? 'Mengirim...' : 'Kirim Ulang Verifikasi'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await auth.currentUser?.reload();
+                  if (auth.currentUser?.emailVerified) {
+                    setFbEmailUnverified(false);
+                    setToast('Email terverifikasi. Muat ulang halaman untuk akses admin penuh.');
+                  } else {
+                    setToast('Email belum terverifikasi. Klik tautan di email Anda terlebih dahulu.');
+                  }
+                }}
+                className="font-semibold text-amber-900 underline cursor-pointer whitespace-nowrap"
+              >
+                Cek Status
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Pending Gudep Approval Banner */}
         {isUnapprovedGudep && (
           <div className="no-print px-4 sm:px-6 lg:px-8 py-3 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
@@ -2303,6 +2586,7 @@ export default function App() {
               participants={participants}
               onCreateAccount={handleCreateNonGudepAccount}
               onUpdateAccountStatus={handleUpdateAccountStatus}
+              onUpdateAccountRole={handleUpdateAccountRole}
               onUpdateTrainerGolongan={handleUpdateTrainerGolongan}
               onRequestClearSampleData={
                 role === 'super_admin' ? () => setClearSampleModalOpen(true) : undefined
@@ -2406,7 +2690,7 @@ export default function App() {
 
         <footer className="no-print px-4 sm:px-6 lg:px-8 pt-4 pb-24 lg:py-4 border-t border-stone-200/80 bg-white/80 text-xs text-stone-500 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
           <span>{appSettings.footerText}</span>
-          <span>Data akun & berkas simulasi tersimpan lokal di peramban Anda.</span>
+          <span>Data tersinkronisasi realtime melalui Cloud Firestore.</span>
         </footer>
       </div>
 
@@ -2515,11 +2799,10 @@ export default function App() {
                 Akun Super Admin <strong>{currentUser.username}</strong> tetap dipertahankan agar
                 Anda dapat langsung membuat akun resmi dan menginput data asli.
               </div>
-              {!auth.currentUser?.emailVerified && (
+              {!auth.currentUser && (
                 <div className="font-medium text-red-800">
-                  Perhatian: akun Google belum terhubung. Hubungkan akun Google di menu Database
-                  Induk terlebih dahulu agar penghapusan juga berlaku realtime di semua akun dan
-                  perangkat lain.
+                  Perhatian: sesi Google belum aktif. Masuk menggunakan Akun Google terlebih dahulu
+                  agar penghapusan berlaku realtime di semua akun dan perangkat lain.
                 </div>
               )}
             </div>

@@ -19,6 +19,11 @@
         "gudepNomor": { "type": "string", "maxLength": 40 },
         "namaPangkalan": { "type": "string", "maxLength": 120 },
         "golonganPenilai": { "type": "string", "enum": ["Siaga", "Penggalang", "Penegak", "Pandega"] },
+        "username": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "enum": ["self_register", "super_admin"] },
+        "approvedBy": { "type": "string", "maxLength": 120 },
+        "approvedAt": { "type": "string", "maxLength": 32 },
+        "rejectionNote": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -259,6 +264,80 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "clearRevision", "updatedByUid", "updatedAt"]
+    },
+    "Participant": {
+      "title": "Participant",
+      "description": "Data peserta Uji Kecakapan Pramuka Garuda aktif yang disinkronkan realtime ke seluruh perangkat.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masterId": { "type": "string", "maxLength": 128 },
+        "idInduk": { "type": "string", "maxLength": 40 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "batchCode": { "type": "string", "maxLength": 24 },
+        "batchNumber": { "type": "number" },
+        "noRegistrasi": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "namaLengkap": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["Putra", "Putri"] },
+        "tempatLahir": { "type": "string", "maxLength": 80 },
+        "tanggalLahir": { "type": "string", "maxLength": 10 },
+        "golongan": { "type": "string", "enum": ["Siaga", "Penggalang", "Penegak", "Pandega"] },
+        "ntaKta": { "type": "string", "maxLength": 40 },
+        "kwarran": { "type": "string", "maxLength": 64 },
+        "gudepNomor": { "type": "string", "maxLength": 40 },
+        "namaPangkalan": { "type": "string", "maxLength": 140 },
+        "namaPembina": { "type": "string", "maxLength": 120 },
+        "noHpPembina": { "type": "string", "maxLength": 32 },
+        "tanggalDaftar": { "type": "string", "maxLength": 10 },
+        "registeredByAccountId": { "type": "string", "maxLength": 128 },
+        "assignedAdminAssessorId": { "type": "string", "maxLength": 128 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "terdaftar",
+            "revisi_klarifikasi",
+            "lolos_administrasi",
+            "tidak_lolos_admin",
+            "lulus_garuda",
+            "belum_lulus_wawancara",
+            "tervalidasi_pelantikan",
+            "dilantik"
+          ]
+        },
+        "adminEvaluations": { "type": "object" },
+        "adminReviewer": { "type": "string", "maxLength": 120 },
+        "adminReviewDate": { "type": "string", "maxLength": 32 },
+        "adminSummaryNote": { "type": "string", "maxLength": 500 },
+        "interviewEvaluations": { "type": "object" },
+        "interviewReviewer": { "type": "string", "maxLength": 120 },
+        "interviewReviewDate": { "type": "string", "maxLength": 32 },
+        "interviewSummaryNote": { "type": "string", "maxLength": 500 },
+        "interviewAverage": { "type": "number" },
+        "klarifikasiNote": { "type": "string", "maxLength": 500 },
+        "gelarKaryaJudul": { "type": "string", "maxLength": 200 },
+        "nomorSk": { "type": "string", "maxLength": 80 },
+        "nomorSertifikat": { "type": "string", "maxLength": 80 },
+        "nomorIdPelantikan": { "type": "string", "maxLength": 64 },
+        "sesiPelantikan": { "type": "string", "maxLength": 64 },
+        "tanggalPelantikan": { "type": "string", "maxLength": 10 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "noRegistrasi", "namaLengkap", "gender", "golongan", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Konfigurasi global aplikasi non-PII (jadwal tahapan, kunci pendaftaran, identitas aplikasi).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["stages", "registrationLock", "appSettings"] },
+        "payload": { "type": "object" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "kind", "payload", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -297,6 +376,14 @@
     "/syncState/{stateId}": {
       "schema": { "$ref": "#/entities/SyncState" },
       "description": "Penanda revisi penghapusan/pengosongan data global untuk sinkronisasi realtime lintas akun."
+    },
+    "/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/Participant" },
+      "description": "Data peserta Uji Kecakapan Pramuka Garuda aktif lintas perangkat."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Konfigurasi global aplikasi (tahapan, kunci pendaftaran, identitas aplikasi)."
     }
   }
 }

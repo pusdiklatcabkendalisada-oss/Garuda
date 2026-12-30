@@ -1,7 +1,16 @@
 import React, { useState } from 'react';
-import { ArrowLeft, CalendarDays, LogIn, UserPlus } from 'lucide-react';
+import { ArrowLeft, CalendarDays, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
 import { formatTanggalIdPanjang, KWARRAN_BOJONEGORO } from '../data/sopData';
+import {
+  fetchUserProfileFromFirestore,
+  formatFirebaseAuthError,
+  isBootstrappedAdminEmail,
+  saveUserProfileToFirestore,
+  signInFirebaseWithGoogle,
+  signOutFirebase,
+} from '../lib/firebase';
 import type { AppSettings, UserAccount } from '../types';
 import { GudepRegistrationReceipt } from './GudepRegistrationReceipt';
 
@@ -15,9 +24,31 @@ interface LoginViewProps {
   onBackToApp?: () => void;
 }
 
+function GoogleMark() {
+  return (
+    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </svg>
+  );
+}
+
 export function LoginView({
   initialMode = 'login',
-  accounts,
   pelantikanDate,
   appSettings = DEFAULT_APP_SETTINGS,
   onLoginSuccess,
@@ -25,90 +56,123 @@ export function LoginView({
   onBackToApp,
 }: LoginViewProps) {
   const [mode, setMode] = useState<'login' | 'register_gudep'>(initialMode);
+  const [pendingGoogleUser, setPendingGoogleUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  // Login state
-  const [identifier, setIdentifier] = useState('');
-  const [password, setPassword] = useState('');
-  const [loginError, setLoginError] = useState('');
-
-  // Gudep registration state
+  // Profile completion state (for new Google users registering as Gudep or awaiting staff role assignment)
   const [nama, setNama] = useState('');
   const [namaPangkalan, setNamaPangkalan] = useState('');
   const [gudepNomor, setGudepNomor] = useState('');
   const [kwarran, setKwarran] = useState('Sukosewu');
   const [noHp, setNoHp] = useState('');
-  const [email, setEmail] = useState('');
-  const [username, setUsername] = useState('');
-  const [regPassword, setRegPassword] = useState('');
   const [regError, setRegError] = useState('');
   const [registeredReceipt, setRegisteredReceipt] = useState<{
     account: UserAccount;
     receiptNumber: string;
   } | null>(null);
 
-  function handleLoginSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const idClean = identifier.trim().toLowerCase();
-    const found = accounts.find(
-      (a) =>
-        (a.username.toLowerCase() === idClean || a.email.toLowerCase() === idClean) &&
-        a.password === password
-    );
-    if (!found) {
-      setLoginError('Username/email atau kata sandi tidak sesuai.');
-      return;
+  async function handleGoogleAuth(targetMode: 'login' | 'register_gudep') {
+    setSubmitting(true);
+    setAuthError('');
+    setRegError('');
+    try {
+      const fbUser = await signInFirebaseWithGoogle();
+      let profile = await fetchUserProfileFromFirestore(fbUser.uid);
+
+      if (!profile && isBootstrappedAdminEmail(fbUser.email)) {
+        const superAcc: UserAccount = {
+          id: fbUser.uid,
+          nama: fbUser.displayName || 'Super Admin Kwarcab Bojonegoro',
+          username: (fbUser.email || 'superadmin').split('@')[0],
+          email: fbUser.email || '',
+          password: '',
+          role: 'super_admin',
+          status: 'disetujui',
+          kwarran: 'Bojonegoro',
+          createdBy: 'super_admin',
+          createdAt: new Date().toISOString().slice(0, 10),
+          approvedBy: 'Sistem',
+          approvedAt: new Date().toISOString().slice(0, 10),
+        };
+        await saveUserProfileToFirestore(superAcc, fbUser.uid, true);
+        profile = superAcc;
+      }
+
+      if (profile) {
+        onLoginSuccess(profile);
+        return;
+      }
+
+      // New Google user without a profile yet: guide them smoothly to complete their profile
+      setPendingGoogleUser(fbUser);
+      setNama(fbUser.displayName || '');
+      setMode('register_gudep');
+      if (targetMode === 'login') {
+        setRegError(
+          'Akun Google Anda terhubung! Lengkapi profil di bawah ini sekali saja (untuk Gudep atau penugasan peran staf oleh Super Admin).'
+        );
+      }
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setSubmitting(false);
     }
-    setLoginError('');
-    onLoginSuccess(found);
   }
 
-  function handleRegisterSubmit(e: React.FormEvent) {
+  async function handleCompleteProfileSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (
-      !nama.trim() ||
-      !namaPangkalan.trim() ||
-      !gudepNomor.trim() ||
-      !email.trim() ||
-      !username.trim() ||
-      !regPassword.trim()
-    ) {
-      setRegError('Mohon lengkapi seluruh kolom wajib pendaftaran akun Gudep.');
+    if (!pendingGoogleUser) {
+      setRegError('Silakan hubungkan akun Google Anda terlebih dahulu.');
       return;
     }
-    if (regPassword.trim().length < 4) {
-      setRegError('Kata sandi minimal 4 karakter.');
-      return;
-    }
-    const duplicate = accounts.some(
-      (a) =>
-        a.username.toLowerCase() === username.trim().toLowerCase() ||
-        a.email.toLowerCase() === email.trim().toLowerCase()
-    );
-    if (duplicate) {
-      setRegError('Username atau email tersebut sudah terdaftar. Gunakan yang lain.');
+    if (!nama.trim() || !namaPangkalan.trim() || !gudepNomor.trim()) {
+      setRegError('Mohon lengkapi nama, nama pangkalan/instansi, dan nomor Gudep.');
       return;
     }
 
-    const newAccount: UserAccount = {
-      id: `acc-gudep-${Date.now()}`,
-      nama: nama.trim(),
-      username: username.trim().toLowerCase(),
-      email: email.trim().toLowerCase(),
-      password: regPassword,
-      role: 'gudep',
-      status: 'menunggu',
-      kwarran,
-      gudepNomor: gudepNomor.trim(),
-      namaPangkalan: namaPangkalan.trim(),
-      noHp: noHp.trim() || '-',
-      createdBy: 'self_register',
-      createdAt: new Date().toISOString().slice(0, 10),
-    };
+    const emailClean = (pendingGoogleUser.email || '').trim().toLowerCase();
+    const baseUsername = (emailClean.split('@')[0] || pendingGoogleUser.uid.slice(0, 8))
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '');
 
-    const receiptNumber = `REG-GDP-2026-${String(Date.now()).slice(-4)}`;
+    setSubmitting(true);
     setRegError('');
-    onRegisterGudep(newAccount);
-    setRegisteredReceipt({ account: newAccount, receiptNumber });
+    try {
+      const newAccount: UserAccount = {
+        id: pendingGoogleUser.uid,
+        nama: nama.trim(),
+        username: baseUsername,
+        email: emailClean,
+        password: '',
+        role: 'gudep',
+        status: 'menunggu',
+        kwarran,
+        gudepNomor: gudepNomor.trim(),
+        namaPangkalan: namaPangkalan.trim(),
+        noHp: noHp.trim() || '-',
+        createdBy: 'self_register',
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
+      await saveUserProfileToFirestore(newAccount, pendingGoogleUser.uid, true);
+
+      const receiptNumber = `REG-GDP-2026-${String(Date.now()).slice(-4)}`;
+      onRegisterGudep(newAccount);
+      setRegisteredReceipt({ account: newAccount, receiptNumber });
+      setPendingGoogleUser(null);
+    } catch (err) {
+      setRegError(formatFirebaseAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSwitchGoogleAccount() {
+    await signOutFirebase().catch(() => undefined);
+    setPendingGoogleUser(null);
+    setAuthError('');
+    setRegError('');
+    setMode('login');
   }
 
   if (registeredReceipt) {
@@ -118,9 +182,7 @@ export function LoginView({
         receiptNumber={registeredReceipt.receiptNumber}
         onGoToLogin={() => {
           setRegisteredReceipt(null);
-          setMode('login');
-          setIdentifier(registeredReceipt.account.username);
-          setPassword('');
+          onLoginSuccess(registeredReceipt.account);
         }}
         onEnterDashboard={(acc) => {
           setRegisteredReceipt(null);
@@ -133,7 +195,7 @@ export function LoginView({
 
   return (
     <div className="min-h-screen bg-[#F4F4F1] flex flex-col lg:flex-row">
-      {/* Left Visual Column (compact on mobile so form stays immediately visible) */}
+      {/* Left Visual Column */}
       <div className="lg:w-[46%] relative min-h-[168px] lg:min-h-screen bg-[#231A16] overflow-hidden flex flex-col justify-between p-5 sm:p-8 lg:p-10 text-white">
         <img
           src={appSettings.bannerUrl}
@@ -206,12 +268,10 @@ export function LoginView({
 
           <div>
             <h2 className="text-2xl font-bold text-stone-900">
-              {mode === 'login' ? 'Masuk ke Akun Anda' : 'Pendaftaran Akun Gugus Depan'}
+              {mode === 'login' ? 'Masuk ke SIGARUDA' : 'Pendaftaran & Lengkapi Profil'}
             </h2>
             <p className="text-xs text-stone-600 mt-1">
-              {mode === 'login'
-                ? 'Akun non-Gudep dibuat oleh Super Admin Kwarcab. Gugus Depan dapat mendaftar mandiri.'
-                : 'Akun Gudep aktif setelah diverifikasi dan disetujui oleh Admin Kwarcab Bojonegoro.'}
+              Terhubung langsung ke Cloud Firestore secara realtime dengan Akun Google.
             </p>
           </div>
 
@@ -221,7 +281,7 @@ export function LoginView({
               type="button"
               onClick={() => {
                 setMode('login');
-                setLoginError('');
+                setAuthError('');
               }}
               className={`py-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 mode === 'login' ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
@@ -246,68 +306,94 @@ export function LoginView({
           </div>
 
           {mode === 'login' ? (
-            <form
-              onSubmit={handleLoginSubmit}
-              className="bg-white border border-stone-200/90 rounded-2xl shadow-[0_2px_8px_rgba(28,25,23,0.04)] p-5 sm:p-6 space-y-4"
-            >
-              {loginError && (
-                <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
-                  {loginError}
+            <div className="bg-white border border-stone-200/90 rounded-2xl shadow-[0_2px_8px_rgba(28,25,23,0.04)] p-6 space-y-5">
+              {authError && (
+                <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 leading-relaxed">
+                  {authError}
                 </div>
               )}
 
-              <label className="block text-xs space-y-1.5">
-                <span className="font-semibold text-stone-700">Username atau Email</span>
-                <input
-                  type="text"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="Masukkan username atau email"
-                  className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm border border-stone-300 bg-white focus:outline-none focus:border-stone-900"
-                />
-              </label>
-
-              <label className="block text-xs space-y-1.5">
-                <span className="font-semibold text-stone-700">Kata Sandi</span>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Masukkan kata sandi"
-                  className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm border border-stone-300 bg-white focus:outline-none focus:border-stone-900"
-                />
-              </label>
+              <div className="space-y-2 text-xs text-stone-600 leading-relaxed">
+                <p>
+                  Gunakan <strong>Akun Google</strong> Anda untuk masuk. Seluruh perubahan data
+                  dan penghapusan akan langsung tersinkronisasi <strong>realtime</strong> di semua
+                  akun dan perangkat.
+                </p>
+              </div>
 
               <button
-                type="submit"
-                className="w-full py-3 min-h-[44px] rounded-xl text-sm font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] transition-colors cursor-pointer"
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleGoogleAuth('login')}
+                className="w-full py-3 px-4 min-h-[46px] rounded-xl text-sm font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-2.5 shadow-xs"
               >
-                Masuk
+                <span className="bg-white rounded-md p-1 inline-flex items-center justify-center">
+                  <GoogleMark />
+                </span>
+                {submitting ? 'Menghubungkan Akun Google...' : 'Masuk dengan Akun Google'}
               </button>
 
-              <div className="pt-3 border-t border-stone-100 text-[11px] text-stone-600">
-                Gugus Depan silakan gunakan tab <strong>Daftar Akun Gudep</strong>.
+              <div className="pt-4 border-t border-stone-100 flex items-start gap-2.5 text-[11px] text-stone-500 leading-relaxed">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <span>
+                  Super Admin (<span className="font-mono">pusdiklatcabkendalisada@gmail.com</span>)
+                  langsung aktif otomatis. Pengguna baru (Gudep / Admin Kwarcab / Pelatih Pusdik /
+                  Kwarran) cukup masuk sekali lalu melengkapi profil; Super Admin dapat menyetujui
+                  atau mengatur perannya langsung dari menu <strong>Kelola Akun</strong>.
+                </span>
               </div>
-            </form>
+            </div>
+          ) : !pendingGoogleUser ? (
+            <div className="bg-white border border-stone-200/90 rounded-2xl shadow-[0_2px_8px_rgba(28,25,23,0.04)] p-6 space-y-5">
+              <div className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 leading-relaxed">
+                Pendaftaran mandiri tanpa kata sandi. Hubungkan <strong>Akun Google</strong> Anda
+                terlebih dahulu, lalu lengkapi data Gugus Depan / pangkalan.
+              </div>
+
+              {authError && (
+                <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 leading-relaxed">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleGoogleAuth('register_gudep')}
+                className="w-full py-3 px-4 min-h-[46px] rounded-xl text-sm font-semibold bg-white text-stone-900 border border-stone-300 hover:bg-stone-50 disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-2.5"
+              >
+                <GoogleMark />
+                {submitting ? 'Menghubungkan Akun Google...' : 'Lanjutkan dengan Akun Google'}
+              </button>
+            </div>
           ) : (
             <form
-              onSubmit={handleRegisterSubmit}
+              onSubmit={handleCompleteProfileSubmit}
               className="bg-white border border-stone-200/90 rounded-2xl shadow-[0_2px_8px_rgba(28,25,23,0.04)] p-5 sm:p-6 space-y-4"
             >
-              <div className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-                Pendaftaran mandiri khusus <strong>Gugus Depan (Gudep)</strong>. Setelah disetujui
-                Admin Kwarcab, Gudep dapat mendaftarkan calon Pramuka Garuda beserta seluruh berkas.
+              <div className="px-3.5 py-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-950 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold">Terhubung sebagai</div>
+                  <div className="font-mono text-[11px] truncate">{pendingGoogleUser.email}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchGoogleAccount()}
+                  className="text-[11px] font-semibold underline text-emerald-900 shrink-0 cursor-pointer"
+                >
+                  Ganti Akun
+                </button>
               </div>
 
               {regError && (
-                <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
+                <div className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 leading-relaxed">
                   {regError}
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <label className="block text-xs space-y-1 sm:col-span-2">
-                  <span className="font-semibold text-stone-700">Nama Operator / Pembina Gudep *</span>
+                  <span className="font-semibold text-stone-700">Nama Lengkap / Pembina *</span>
                   <input
                     type="text"
                     value={nama}
@@ -318,12 +404,14 @@ export function LoginView({
                 </label>
 
                 <label className="block text-xs space-y-1 sm:col-span-2">
-                  <span className="font-semibold text-stone-700">Nama Pangkalan / Sekolah *</span>
+                  <span className="font-semibold text-stone-700">
+                    Nama Pangkalan / Sekolah / Instansi *
+                  </span>
                   <input
                     type="text"
                     value={namaPangkalan}
                     onChange={(e) => setNamaPangkalan(e.target.value)}
-                    placeholder="Contoh: SMPN 1 Dander"
+                    placeholder="Contoh: SMPN 1 Dander (atau Kwarcab / Kwarran)"
                     className="w-full px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm border border-stone-300 bg-white focus:outline-none focus:border-stone-900"
                   />
                 </label>
@@ -334,7 +422,7 @@ export function LoginView({
                     type="text"
                     value={gudepNomor}
                     onChange={(e) => setGudepNomor(e.target.value)}
-                    placeholder="05.011 / 05.012"
+                    placeholder="05.011 / 05.012 (atau -)"
                     className="w-full px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm border border-stone-300 bg-white font-mono focus:outline-none focus:border-stone-900"
                   />
                 </label>
@@ -354,18 +442,7 @@ export function LoginView({
                   </select>
                 </label>
 
-                <label className="block text-xs space-y-1">
-                  <span className="font-semibold text-stone-700">Email Resmi Gudep *</span>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="pramuka@sekolah.sch.id"
-                    className="w-full px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm border border-stone-300 bg-white focus:outline-none focus:border-stone-900"
-                  />
-                </label>
-
-                <label className="block text-xs space-y-1">
+                <label className="block text-xs space-y-1 sm:col-span-2">
                   <span className="font-semibold text-stone-700">No. HP / WhatsApp</span>
                   <input
                     type="tel"
@@ -375,35 +452,14 @@ export function LoginView({
                     className="w-full px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm border border-stone-300 bg-white font-mono focus:outline-none focus:border-stone-900"
                   />
                 </label>
-
-                <label className="block text-xs space-y-1">
-                  <span className="font-semibold text-stone-700">Username Login *</span>
-                  <input
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="gudep.smpn1dander"
-                    className="w-full px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm border border-stone-300 bg-white font-mono focus:outline-none focus:border-stone-900"
-                  />
-                </label>
-
-                <label className="block text-xs space-y-1">
-                  <span className="font-semibold text-stone-700">Kata Sandi *</span>
-                  <input
-                    type="password"
-                    value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="Min. 4 karakter"
-                    className="w-full px-3.5 py-2.5 min-h-[42px] rounded-xl text-sm border border-stone-300 bg-white focus:outline-none focus:border-stone-900"
-                  />
-                </label>
               </div>
 
               <button
                 type="submit"
-                className="w-full py-3 min-h-[44px] rounded-xl text-sm font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] transition-colors cursor-pointer"
+                disabled={submitting}
+                className="w-full py-3 min-h-[44px] rounded-xl text-sm font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 transition-colors cursor-pointer"
               >
-                Kirim Pendaftaran Akun Gudep
+                {submitting ? 'Menyimpan profil...' : 'Simpan Profil & Lanjutkan'}
               </button>
             </form>
           )}

@@ -1,5 +1,15 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { getApps, initializeApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  GoogleAuthProvider,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   doc,
   deleteDoc,
@@ -10,6 +20,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   writeBatch,
   collection,
   getDocs,
@@ -19,17 +30,42 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  AppSettings,
   AuditLogEntry,
   DuplicateReport,
   GarudaMaster,
   GarudaParticipation,
+  Participant,
+  RegistrationLockState,
+  ScheduleStage,
   SelectionBatch,
+  UserAccount,
 } from '../types';
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+
+// Secondary Firebase app used solely to create staff Email/Password accounts
+// without signing out the active Super Admin session.
+function getSecondaryAuth() {
+  const secondary =
+    getApps().find((a) => a.name === 'AccountCreator') ||
+    initializeApp(firebaseConfig, 'AccountCreator');
+  return getAuth(secondary);
+}
+
+export const BOOTSTRAPPED_ADMIN_EMAILS = [
+  'um.sukosewu@gmail.com',
+  'pusdiklatcabkendalisada@gmail.com',
+] as const;
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const lower = email.trim().toLowerCase();
+  return (BOOTSTRAPPED_ADMIN_EMAILS as readonly string[]).includes(lower);
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -96,13 +132,77 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+export function formatFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Domain ${window.location.hostname} belum diizinkan untuk Google Sign-In. Tambahkan domain ini di Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/popup-closed-by-user':
+      return 'Jendela login Google ditutup sebelum selesai. Silakan coba lagi.';
+    case 'auth/popup-blocked':
+      return 'Pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.';
+    case 'auth/cancelled-popup-request':
+      return 'Permintaan login Google dibatalkan. Silakan klik tombol masuk sekali lagi.';
+    case 'auth/operation-not-allowed':
+      return 'Metode login ini belum diaktifkan di Firebase Console.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Akun tidak ditemukan atau kredensial tidak sesuai.';
+    case 'auth/email-already-in-use':
+      return 'Email tersebut sudah terdaftar di Firebase Auth.';
+    case 'auth/weak-password':
+      return 'Kata sandi minimal 6 karakter.';
+    case 'auth/invalid-email':
+      return 'Format email tidak valid.';
+    case 'auth/too-many-requests':
+      return 'Terlalu banyak percobaan login. Tunggu beberapa menit lalu coba lagi.';
+    case 'auth/network-request-failed':
+      return 'Gagal terhubung ke server. Periksa koneksi internet Anda.';
+    default:
+      return error instanceof Error ? error.message : 'Autentikasi gagal. Silakan coba lagi.';
+  }
+}
+
 export async function signInFirebaseWithGoogle() {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
 }
 
+export async function signInFirebaseWithEmail(email: string, password: string): Promise<User> {
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return cred.user;
+}
+
+export async function registerFirebaseWithEmail(email: string, password: string): Promise<User> {
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  try {
+    await sendEmailVerification(cred.user);
+  } catch {
+    // Email verification send failure should not block profile creation
+  }
+  return cred.user;
+}
+
+export async function resendFirebaseVerificationEmail(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Tidak ada sesi akun aktif.');
+  await sendEmailVerification(user);
+}
+
+export async function sendFirebasePasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
 export async function signOutFirebase() {
   await signOut(auth);
+}
+
+export function isFirebaseAuthConnected(): boolean {
+  return Boolean(auth.currentUser);
 }
 
 function clampStr(val: string | undefined, max: number, fallback = ''): string {
@@ -319,20 +419,224 @@ function timestampToIso(val: unknown, fallback = new Date().toISOString()): stri
   return fallback;
 }
 
-export async function isFirebaseAdminUser(): Promise<boolean> {
+export async function getFirebaseUserRoleInfo(): Promise<{
+  isAdmin: boolean;
+  isStaff: boolean;
+  hasProfile: boolean;
+  role: UserAccount['role'] | null;
+  status: UserAccount['status'] | null;
+}> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return false;
-  if (
-    user.email === 'um.sukosewu@gmail.com' ||
-    user.email === 'pusdiklatcabkendalisada@gmail.com'
-  ) {
-    return true;
+  if (!user) {
+    return { isAdmin: false, isStaff: false, hasProfile: false, role: null, status: null };
+  }
+  if (user.emailVerified && isBootstrappedAdminEmail(user.email)) {
+    return {
+      isAdmin: true,
+      isStaff: true,
+      hasProfile: true,
+      role: 'super_admin',
+      status: 'disetujui',
+    };
   }
   try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
+    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    if (adminSnap.exists()) {
+      return {
+        isAdmin: true,
+        isStaff: true,
+        hasProfile: true,
+        role: 'super_admin',
+        status: 'disetujui',
+      };
+    }
   } catch {
-    return false;
+    // continue checking users/{uid}
+  }
+  try {
+    const userSnap = await getDoc(doc(db, 'users', user.uid));
+    if (userSnap.exists()) {
+      const data = userSnap.data();
+      const role = data.role as UserAccount['role'];
+      const status = data.status as UserAccount['status'];
+      const isApproved = status === 'disetujui';
+      const isAdmin = isApproved && (role === 'super_admin' || role === 'admin_kwarcab');
+      const isStaff =
+        isApproved &&
+        (role === 'super_admin' ||
+          role === 'admin_kwarcab' ||
+          role === 'pelatih_pusdik' ||
+          role === 'kwarran');
+      return { isAdmin, isStaff, hasProfile: true, role, status };
+    }
+  } catch {
+    // profile missing or unreadable
+  }
+  return { isAdmin: false, isStaff: false, hasProfile: false, role: null, status: null };
+}
+
+export async function isFirebaseAdminUser(): Promise<boolean> {
+  const info = await getFirebaseUserRoleInfo();
+  return info.isAdmin;
+}
+
+function buildUserProfilePayload(acc: UserAccount, uid: string) {
+  return {
+    uid: clampStr(uid, 128),
+    nama: clampStr(acc.nama, 120, 'Pengguna SIGARUDA'),
+    role: acc.role,
+    status: acc.status,
+    ...(acc.kwarran ? { kwarran: clampStr(acc.kwarran, 64) } : {}),
+    ...(acc.gudepNomor ? { gudepNomor: clampStr(acc.gudepNomor, 40) } : {}),
+    ...(acc.namaPangkalan ? { namaPangkalan: clampStr(acc.namaPangkalan, 120) } : {}),
+    ...(acc.golonganPenilai ? { golonganPenilai: acc.golonganPenilai } : {}),
+    ...(acc.username ? { username: clampStr(acc.username, 64) } : {}),
+    ...(acc.createdBy ? { createdBy: acc.createdBy } : {}),
+    ...(acc.approvedBy ? { approvedBy: clampStr(acc.approvedBy, 120) } : {}),
+    ...(acc.approvedAt ? { approvedAt: clampStr(acc.approvedAt, 32) } : {}),
+    ...(acc.rejectionNote ? { rejectionNote: clampStr(acc.rejectionNote, 300) } : {}),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export async function saveUserProfileToFirestore(
+  acc: UserAccount,
+  uid: string,
+  includePrivateInfo = true
+): Promise<void> {
+  const ref = doc(db, 'users', uid);
+  const snap = await getDoc(ref);
+  await setDoc(ref, {
+    ...buildUserProfilePayload(acc, uid),
+    createdAt: snap.exists() ? snap.data().createdAt : serverTimestamp(),
+  });
+  if (includePrivateInfo) {
+    await setDoc(doc(db, 'users', uid, 'private', 'info'), {
+      uid: clampStr(uid, 128),
+      email: clampStr(acc.email, 160),
+      ...(acc.noHp ? { noHp: clampStr(acc.noHp, 32) } : {}),
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+export async function fetchUserProfileFromFirestore(uid: string): Promise<UserAccount | null> {
+  const snap = await getDoc(doc(db, 'users', uid));
+  if (!snap.exists()) return null;
+  const data = snap.data();
+  let email = auth.currentUser?.uid === uid ? auth.currentUser.email || '' : '';
+  let noHp = '';
+  try {
+    const privSnap = await getDoc(doc(db, 'users', uid, 'private', 'info'));
+    if (privSnap.exists()) {
+      const priv = privSnap.data();
+      email = String(priv.email || email);
+      noHp = String(priv.noHp || '');
+    }
+  } catch {
+    // ignore PII read failure if non-owner non-admin
+  }
+  return {
+    id: String(data.uid || snap.id),
+    nama: String(data.nama || ''),
+    username: String(data.username || (email ? email.split('@')[0] : snap.id)),
+    email,
+    password: '',
+    role: data.role as UserAccount['role'],
+    status: data.status as UserAccount['status'],
+    kwarran: data.kwarran ? String(data.kwarran) : undefined,
+    gudepNomor: data.gudepNomor ? String(data.gudepNomor) : undefined,
+    namaPangkalan: data.namaPangkalan ? String(data.namaPangkalan) : undefined,
+    golonganPenilai: data.golonganPenilai ? (data.golonganPenilai as UserAccount['golonganPenilai']) : undefined,
+    noHp: noHp || undefined,
+    createdBy: data.createdBy === 'super_admin' ? 'super_admin' : 'self_register',
+    createdAt: timestampToIso(data.createdAt).slice(0, 10),
+    approvedBy: data.approvedBy ? String(data.approvedBy) : undefined,
+    approvedAt: data.approvedAt ? String(data.approvedAt) : undefined,
+    rejectionNote: data.rejectionNote ? String(data.rejectionNote) : undefined,
+  };
+}
+
+export async function updateUserProfileInFirestore(
+  accountId: string,
+  updates: Partial<
+    Pick<
+      UserAccount,
+      | 'role'
+      | 'status'
+      | 'approvedBy'
+      | 'approvedAt'
+      | 'rejectionNote'
+      | 'golonganPenilai'
+      | 'nama'
+      | 'kwarran'
+      | 'gudepNomor'
+      | 'namaPangkalan'
+    >
+  >
+): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.role !== undefined) clean.role = updates.role;
+    if (updates.status !== undefined) clean.status = updates.status;
+    if (updates.approvedBy !== undefined) clean.approvedBy = clampStr(updates.approvedBy, 120);
+    if (updates.approvedAt !== undefined) clean.approvedAt = clampStr(updates.approvedAt, 32);
+    if (updates.rejectionNote !== undefined) clean.rejectionNote = clampStr(updates.rejectionNote, 300);
+    if (updates.golonganPenilai !== undefined) clean.golonganPenilai = updates.golonganPenilai;
+    if (updates.nama !== undefined) clean.nama = clampStr(updates.nama, 120);
+    if (updates.kwarran !== undefined) clean.kwarran = clampStr(updates.kwarran, 64);
+    if (updates.gudepNomor !== undefined) clean.gudepNomor = clampStr(updates.gudepNomor, 40);
+    if (updates.namaPangkalan !== undefined) clean.namaPangkalan = clampStr(updates.namaPangkalan, 120);
+    await updateDoc(doc(db, 'users', accountId), clean);
+  } catch (err) {
+    console.warn('Firestore user profile update skipped:', err);
+  }
+}
+
+export async function deleteUserProfileFromFirestore(accountId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await deleteDoc(doc(db, 'users', accountId, 'private', 'info')).catch(() => undefined);
+    await deleteDoc(doc(db, 'users', accountId));
+  } catch (err) {
+    console.warn('Firestore user profile delete skipped:', err);
+  }
+}
+
+/**
+ * Membuat akun staf (Admin Kwarcab / Pelatih Pusdik / Kwarran / Super Admin) di
+ * Firebase Auth tanpa mengeluarkan sesi Super Admin yang sedang aktif.
+ */
+export async function createStaffFirebaseAccount(account: UserAccount): Promise<UserAccount> {
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error('Silakan login dengan akun admin Firebase terlebih dahulu.');
+  }
+  const secAuth = getSecondaryAuth();
+  try {
+    const cred = await createUserWithEmailAndPassword(
+      secAuth,
+      account.email.trim(),
+      account.password
+    );
+    const newUid = cred.user.uid;
+    try {
+      await sendEmailVerification(cred.user);
+    } catch {
+      // optional verification send
+    }
+    await signOut(secAuth);
+    const persisted: UserAccount = {
+      ...account,
+      id: newUid,
+      password: '',
+    };
+    await saveUserProfileToFirestore(persisted, newUid, true);
+    return persisted;
+  } catch (err) {
+    await signOut(secAuth).catch(() => undefined);
+    throw new Error(formatFirebaseAuthError(err));
   }
 }
 
@@ -475,21 +779,144 @@ export interface RemoteSyncState {
   lastClearedByName: string;
 }
 
-/**
- * Mengosongkan seluruh koleksi data contoh di Cloud Firestore secara berurutan
- * dan menaikkan penanda `syncState/global` agar semua akun/perangkat lain ikut
- * terhapus secara realtime.
- */
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function buildParticipantDocPayload(p: Participant, ownerUid: string) {
+  return {
+    id: clampStr(p.id, 128),
+    ...(p.masterId ? { masterId: clampStr(p.masterId, 128) } : {}),
+    ...(p.idInduk ? { idInduk: clampStr(p.idInduk, 40) } : {}),
+    ...(p.batchId ? { batchId: clampStr(p.batchId, 64) } : {}),
+    ...(p.batchCode ? { batchCode: clampStr(p.batchCode, 24) } : {}),
+    ...(p.batchNumber === 1 || p.batchNumber === 2 ? { batchNumber: p.batchNumber } : {}),
+    noRegistrasi: clampStr(p.noRegistrasi, 40),
+    namaLengkap: clampStr(p.namaLengkap, 120),
+    gender: p.gender,
+    tempatLahir: clampStr(p.tempatLahir, 80, 'Bojonegoro'),
+    tanggalLahir: clampStr(p.tanggalLahir, 10),
+    golongan: p.golongan,
+    ntaKta: clampStr(p.ntaKta, 40),
+    kwarran: clampStr(p.kwarran, 64),
+    gudepNomor: clampStr(p.gudepNomor, 40),
+    namaPangkalan: clampStr(p.namaPangkalan, 140),
+    namaPembina: clampStr(p.namaPembina, 120, '-'),
+    noHpPembina: clampStr(p.noHpPembina, 32),
+    tanggalDaftar: clampStr(p.tanggalDaftar, 10),
+    ...(p.registeredByAccountId
+      ? { registeredByAccountId: clampStr(p.registeredByAccountId, 128) }
+      : {}),
+    ...(p.assignedAdminAssessorId
+      ? { assignedAdminAssessorId: clampStr(p.assignedAdminAssessorId, 128) }
+      : {}),
+    status: p.status,
+    adminEvaluations: stripUndefinedDeep(p.adminEvaluations || {}),
+    ...(p.adminReviewer ? { adminReviewer: clampStr(p.adminReviewer, 120) } : {}),
+    ...(p.adminReviewDate ? { adminReviewDate: clampStr(p.adminReviewDate, 32) } : {}),
+    ...(p.adminSummaryNote ? { adminSummaryNote: clampStr(p.adminSummaryNote, 500) } : {}),
+    interviewEvaluations: stripUndefinedDeep(p.interviewEvaluations || {}),
+    ...(p.interviewReviewer ? { interviewReviewer: clampStr(p.interviewReviewer, 120) } : {}),
+    ...(p.interviewReviewDate ? { interviewReviewDate: clampStr(p.interviewReviewDate, 32) } : {}),
+    ...(p.interviewSummaryNote
+      ? { interviewSummaryNote: clampStr(p.interviewSummaryNote, 500) }
+      : {}),
+    ...(typeof p.interviewAverage === 'number' ? { interviewAverage: p.interviewAverage } : {}),
+    ...(p.klarifikasiNote ? { klarifikasiNote: clampStr(p.klarifikasiNote, 500) } : {}),
+    ...(p.gelarKaryaJudul ? { gelarKaryaJudul: clampStr(p.gelarKaryaJudul, 200) } : {}),
+    ...(p.nomorSk ? { nomorSk: clampStr(p.nomorSk, 80) } : {}),
+    ...(p.nomorSertifikat ? { nomorSertifikat: clampStr(p.nomorSertifikat, 80) } : {}),
+    ...(p.nomorIdPelantikan ? { nomorIdPelantikan: clampStr(p.nomorIdPelantikan, 64) } : {}),
+    ...(p.sesiPelantikan ? { sesiPelantikan: clampStr(p.sesiPelantikan, 64) } : {}),
+    ...(p.tanggalPelantikan ? { tanggalPelantikan: clampStr(p.tanggalPelantikan, 10) } : {}),
+    ownerUid,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export async function pushParticipantToFirestore(p: Participant): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  try {
+    const ref = doc(db, 'participants', p.id);
+    const existingSnap = await getDoc(ref);
+    await setDoc(
+      ref,
+      {
+        ...buildParticipantDocPayload(
+          p,
+          existingSnap.exists() ? String(existingSnap.data().ownerUid || uid) : uid
+        ),
+        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
+      },
+      { merge: false }
+    );
+  } catch (err) {
+    console.warn('Firestore realtime participant push skipped:', err);
+  }
+}
+
+export async function deleteParticipantFromFirestore(participantId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await deleteDoc(doc(db, 'participants', participantId));
+  } catch (err) {
+    console.warn('Firestore realtime participant delete skipped:', err);
+  }
+}
+
+export async function pushAppConfigToFirestore(
+  configId: 'stages' | 'registrationLock' | 'appSettings',
+  payload: Record<string, unknown>
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  try {
+    const sanitized = stripUndefinedDeep(payload);
+    // Avoid exceeding Firestore's 1MB limit with large base64 data URLs
+    if (configId === 'appSettings') {
+      for (const key of ['logoUrl', 'bannerUrl', 'pelantikanImageUrl'] as const) {
+        const val = sanitized[key];
+        if (typeof val === 'string' && val.startsWith('data:') && val.length > 200_000) {
+          delete sanitized[key];
+        }
+      }
+    }
+    await setDoc(doc(db, 'appConfig', configId), {
+      id: configId,
+      kind: configId,
+      payload: sanitized,
+      updatedByUid: uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn(`Firestore appConfig/${configId} push skipped:`, err);
+  }
+}
+
 export async function clearAllDataInFirestore(
   actorName: string
 ): Promise<{ deletedCount: number; clearRevision: number }> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('Akun Google belum terhubung atau belum terverifikasi.');
+  if (!user) {
+    throw new Error('Akun Firebase belum terhubung.');
   }
   const uid = user.uid;
   const admin = await isFirebaseAdminUser();
   const collectionsInOrder = [
+    'participants',
     'duplicateReports',
     'garudaParticipation',
     'garudaMaster',
@@ -540,6 +967,13 @@ export async function clearAllDataInFirestore(
       updatedAt: serverTimestamp(),
     });
 
+    if (admin) {
+      await pushAppConfigToFirestore('registrationLock', {
+        registrationClosed: false,
+        dataFinalized: false,
+      });
+    }
+
     const auditId = `log-clear-${Date.now()}`;
     await setDoc(doc(db, 'auditLogs', auditId), {
       id: auditId,
@@ -560,6 +994,61 @@ export async function clearAllDataInFirestore(
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'all-collections');
   }
+}
+
+export async function syncAllAppDataToFirestore(payload: {
+  batches: SelectionBatch[];
+  masters: GarudaMaster[];
+  participations: GarudaParticipation[];
+  duplicates: DuplicateReport[];
+  participants: Participant[];
+  stages: ScheduleStage[];
+  registrationLock: RegistrationLockState;
+  appSettings: AppSettings;
+  auditLogs: AuditLogEntry[];
+}): Promise<number> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Silakan masuk ke akun Firebase terlebih dahulu.');
+  let count = 0;
+
+  await syncMasterDatabaseToFirestore({
+    masters: payload.masters,
+    participations: payload.participations,
+    duplicates: payload.duplicates,
+    auditLogs: payload.auditLogs,
+    batches: payload.batches,
+  });
+  count +=
+    payload.batches.length +
+    payload.masters.length +
+    payload.participations.length +
+    payload.duplicates.length;
+
+  const pChunks = chunkArray(payload.participants, 200);
+  for (const chunk of pChunks) {
+    const wb = writeBatch(db);
+    for (const p of chunk) {
+      wb.set(doc(db, 'participants', p.id), {
+        ...buildParticipantDocPayload(p, uid),
+        createdAt: serverTimestamp(),
+      });
+    }
+    await wb.commit();
+    count += chunk.length;
+  }
+
+  await pushAppConfigToFirestore('stages', { items: stripUndefinedDeep(payload.stages) });
+  await pushAppConfigToFirestore(
+    'registrationLock',
+    stripUndefinedDeep(payload.registrationLock) as unknown as Record<string, unknown>
+  );
+  await pushAppConfigToFirestore(
+    'appSettings',
+    stripUndefinedDeep(payload.appSettings) as unknown as Record<string, unknown>
+  );
+  count += 3;
+
+  return count;
 }
 
 export async function pushMasterToFirestore(m: GarudaMaster): Promise<void> {
@@ -666,6 +1155,11 @@ export interface RealtimeFirestoreCallbacks {
     hasPendingWrites: boolean,
     fromCache: boolean
   ) => void;
+  onParticipantsSnapshot?: (
+    participants: Participant[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
   onDuplicateReportsSnapshot?: (
     reports: DuplicateReport[],
     hasPendingWrites: boolean,
@@ -676,6 +1170,14 @@ export interface RealtimeFirestoreCallbacks {
     hasPendingWrites: boolean,
     fromCache: boolean
   ) => void;
+  onUsersSnapshot?: (
+    users: UserAccount[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
+  onStagesSnapshot?: (stages: ScheduleStage[], fromCache: boolean) => void;
+  onRegistrationLockSnapshot?: (lock: RegistrationLockState, fromCache: boolean) => void;
+  onAppSettingsSnapshot?: (settings: Partial<AppSettings>, fromCache: boolean) => void;
   onSyncStateSnapshot?: (
     state: RemoteSyncState,
     hasPendingWrites: boolean,
@@ -685,14 +1187,14 @@ export interface RealtimeFirestoreCallbacks {
 }
 
 /**
- * Berlangganan pembaruan realtime (onSnapshot) ke koleksi Cloud Firestore
- * sesuai hak akses pengguna Google yang sedang terautentikasi.
+ * Berlangganan pembaruan realtime (onSnapshot) ke seluruh koleksi Cloud Firestore
+ * untuk akun Firebase Auth (Email/Password atau Google) yang sedang aktif.
  */
 export function subscribeToRealtimeFirestore(
   callbacks: RealtimeFirestoreCallbacks
 ): () => void {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
+  if (!user) {
     return () => {};
   }
 
@@ -700,13 +1202,16 @@ export function subscribeToRealtimeFirestore(
   const unsubscribers: Array<() => void> = [];
 
   void (async () => {
-    const admin = await isFirebaseAdminUser();
+    const roleInfo = await getFirebaseUserRoleInfo();
     if (cancelled) return;
 
     const uid = user.uid;
+    const admin = roleInfo.isAdmin;
+    const staff = roleInfo.isStaff;
+    const isMember = admin || roleInfo.hasProfile;
 
     // 0. syncState/global — propagates cross-account clear/delete revisions immediately
-    if (callbacks.onSyncStateSnapshot) {
+    if (isMember && callbacks.onSyncStateSnapshot) {
       unsubscribers.push(
         onSnapshot(
           doc(db, 'syncState', 'global'),
@@ -728,11 +1233,9 @@ export function subscribeToRealtimeFirestore(
       );
     }
 
-    // 1. selectionBatches
-    if (callbacks.onBatchesSnapshot) {
-      const q = admin
-        ? query(collection(db, 'selectionBatches'), limit(100))
-        : query(collection(db, 'selectionBatches'), where('ownerUid', '==', uid), limit(100));
+    // 1. selectionBatches (members read all batches)
+    if (isMember && callbacks.onBatchesSnapshot) {
+      const q = query(collection(db, 'selectionBatches'), limit(100));
       unsubscribers.push(
         onSnapshot(
           q,
@@ -771,9 +1274,10 @@ export function subscribeToRealtimeFirestore(
 
     // 2. garudaMaster
     if (callbacks.onMastersSnapshot) {
-      const q = admin
-        ? query(collection(db, 'garudaMaster'), limit(500))
-        : query(collection(db, 'garudaMaster'), where('ownerUid', '==', uid), limit(200));
+      const q =
+        admin || staff
+          ? query(collection(db, 'garudaMaster'), limit(500))
+          : query(collection(db, 'garudaMaster'), where('ownerUid', '==', uid), limit(200));
       unsubscribers.push(
         onSnapshot(
           q,
@@ -814,9 +1318,10 @@ export function subscribeToRealtimeFirestore(
 
     // 3. garudaParticipation
     if (callbacks.onParticipationsSnapshot) {
-      const q = admin
-        ? query(collection(db, 'garudaParticipation'), limit(1000))
-        : query(collection(db, 'garudaParticipation'), where('ownerUid', '==', uid), limit(300));
+      const q =
+        admin || staff
+          ? query(collection(db, 'garudaParticipation'), limit(1000))
+          : query(collection(db, 'garudaParticipation'), where('ownerUid', '==', uid), limit(300));
       unsubscribers.push(
         onSnapshot(
           q,
@@ -864,6 +1369,71 @@ export function subscribeToRealtimeFirestore(
       );
     }
 
+    // 3b. participants (realtime across all devices)
+    if (callbacks.onParticipantsSnapshot) {
+      const q =
+        admin || staff
+          ? query(collection(db, 'participants'), limit(1000))
+          : query(collection(db, 'participants'), where('ownerUid', '==', uid), limit(300));
+      unsubscribers.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const list: Participant[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: String(data.id || d.id),
+                masterId: data.masterId ? String(data.masterId) : undefined,
+                idInduk: data.idInduk ? String(data.idInduk) : undefined,
+                batchId: data.batchId ? String(data.batchId) : undefined,
+                batchCode: data.batchCode ? String(data.batchCode) : undefined,
+                batchNumber: data.batchNumber === 1 || data.batchNumber === 2 ? data.batchNumber : undefined,
+                noRegistrasi: String(data.noRegistrasi || ''),
+                namaLengkap: String(data.namaLengkap || ''),
+                gender: data.gender === 'Putri' ? 'Putri' : 'Putra',
+                tempatLahir: String(data.tempatLahir || 'Bojonegoro'),
+                tanggalLahir: String(data.tanggalLahir || ''),
+                golongan: data.golongan as Participant['golongan'],
+                ntaKta: String(data.ntaKta || ''),
+                kwarran: String(data.kwarran || ''),
+                gudepNomor: String(data.gudepNomor || ''),
+                namaPangkalan: String(data.namaPangkalan || ''),
+                namaPembina: String(data.namaPembina || '-'),
+                noHpPembina: String(data.noHpPembina || '-'),
+                tanggalDaftar: String(data.tanggalDaftar || ''),
+                registeredByAccountId: data.registeredByAccountId ? String(data.registeredByAccountId) : undefined,
+                assignedAdminAssessorId: data.assignedAdminAssessorId ? String(data.assignedAdminAssessorId) : undefined,
+                status: data.status as Participant['status'],
+                adminEvaluations: (data.adminEvaluations as Participant['adminEvaluations']) || {},
+                adminReviewer: data.adminReviewer ? String(data.adminReviewer) : undefined,
+                adminReviewDate: data.adminReviewDate ? String(data.adminReviewDate) : undefined,
+                adminSummaryNote: data.adminSummaryNote ? String(data.adminSummaryNote) : undefined,
+                interviewEvaluations:
+                  (data.interviewEvaluations as Participant['interviewEvaluations']) || {},
+                interviewReviewer: data.interviewReviewer ? String(data.interviewReviewer) : undefined,
+                interviewReviewDate: data.interviewReviewDate ? String(data.interviewReviewDate) : undefined,
+                interviewSummaryNote: data.interviewSummaryNote ? String(data.interviewSummaryNote) : undefined,
+                interviewAverage: typeof data.interviewAverage === 'number' ? data.interviewAverage : undefined,
+                klarifikasiNote: data.klarifikasiNote ? String(data.klarifikasiNote) : undefined,
+                gelarKaryaJudul: data.gelarKaryaJudul ? String(data.gelarKaryaJudul) : undefined,
+                nomorSk: data.nomorSk ? String(data.nomorSk) : undefined,
+                nomorSertifikat: data.nomorSertifikat ? String(data.nomorSertifikat) : undefined,
+                nomorIdPelantikan: data.nomorIdPelantikan ? String(data.nomorIdPelantikan) : undefined,
+                sesiPelantikan: data.sesiPelantikan ? String(data.sesiPelantikan) : undefined,
+                tanggalPelantikan: data.tanggalPelantikan ? String(data.tanggalPelantikan) : undefined,
+              };
+            });
+            callbacks.onParticipantsSnapshot?.(
+              list,
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
+          },
+          (err) => callbacks.onError?.(err)
+        )
+      );
+    }
+
     // 4. duplicateReports
     if (callbacks.onDuplicateReportsSnapshot) {
       const q = admin
@@ -901,7 +1471,135 @@ export function subscribeToRealtimeFirestore(
       );
     }
 
-    // 5. auditLogs (admin only per firestore.rules)
+    // 5. users (admin/staff sees accounts; non-staff sees own profile status)
+    if (callbacks.onUsersSnapshot) {
+      if (admin || staff) {
+        unsubscribers.push(
+          onSnapshot(
+            query(collection(db, 'users'), limit(300)),
+            (snap) => {
+              const list: UserAccount[] = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  id: String(data.uid || d.id),
+                  nama: String(data.nama || ''),
+                  username: String(data.username || d.id),
+                  email: '',
+                  password: '',
+                  role: data.role as UserAccount['role'],
+                  status: data.status as UserAccount['status'],
+                  kwarran: data.kwarran ? String(data.kwarran) : undefined,
+                  gudepNomor: data.gudepNomor ? String(data.gudepNomor) : undefined,
+                  namaPangkalan: data.namaPangkalan ? String(data.namaPangkalan) : undefined,
+                  golonganPenilai: data.golonganPenilai
+                    ? (data.golonganPenilai as UserAccount['golonganPenilai'])
+                    : undefined,
+                  createdBy: data.createdBy === 'super_admin' ? 'super_admin' : 'self_register',
+                  createdAt: timestampToIso(data.createdAt).slice(0, 10),
+                  approvedBy: data.approvedBy ? String(data.approvedBy) : undefined,
+                  approvedAt: data.approvedAt ? String(data.approvedAt) : undefined,
+                  rejectionNote: data.rejectionNote ? String(data.rejectionNote) : undefined,
+                };
+              });
+              callbacks.onUsersSnapshot?.(
+                list,
+                snap.metadata.hasPendingWrites,
+                snap.metadata.fromCache
+              );
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      } else {
+        unsubscribers.push(
+          onSnapshot(
+            doc(db, 'users', uid),
+            (snap) => {
+              if (!snap.exists()) return;
+              const data = snap.data();
+              callbacks.onUsersSnapshot?.(
+                [
+                  {
+                    id: String(data.uid || snap.id),
+                    nama: String(data.nama || ''),
+                    username: String(data.username || user.email?.split('@')[0] || snap.id),
+                    email: user.email || '',
+                    password: '',
+                    role: data.role as UserAccount['role'],
+                    status: data.status as UserAccount['status'],
+                    kwarran: data.kwarran ? String(data.kwarran) : undefined,
+                    gudepNomor: data.gudepNomor ? String(data.gudepNomor) : undefined,
+                    namaPangkalan: data.namaPangkalan ? String(data.namaPangkalan) : undefined,
+                    golonganPenilai: data.golonganPenilai
+                      ? (data.golonganPenilai as UserAccount['golonganPenilai'])
+                      : undefined,
+                    createdBy: data.createdBy === 'super_admin' ? 'super_admin' : 'self_register',
+                    createdAt: timestampToIso(data.createdAt).slice(0, 10),
+                    approvedBy: data.approvedBy ? String(data.approvedBy) : undefined,
+                    approvedAt: data.approvedAt ? String(data.approvedAt) : undefined,
+                    rejectionNote: data.rejectionNote ? String(data.rejectionNote) : undefined,
+                  },
+                ],
+                snap.metadata.hasPendingWrites,
+                snap.metadata.fromCache
+              );
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      }
+    }
+
+    // 6. appConfig (stages, registrationLock, appSettings)
+    if (isMember) {
+      if (callbacks.onStagesSnapshot) {
+        unsubscribers.push(
+          onSnapshot(
+            doc(db, 'appConfig', 'stages'),
+            (snap) => {
+              if (!snap.exists()) return;
+              const items = snap.data().payload?.items;
+              if (Array.isArray(items) && items.length > 0) {
+                callbacks.onStagesSnapshot?.(items as ScheduleStage[], snap.metadata.fromCache);
+              }
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      }
+      if (callbacks.onRegistrationLockSnapshot) {
+        unsubscribers.push(
+          onSnapshot(
+            doc(db, 'appConfig', 'registrationLock'),
+            (snap) => {
+              if (!snap.exists()) return;
+              const payload = snap.data().payload as RegistrationLockState | undefined;
+              if (payload && typeof payload.registrationClosed === 'boolean') {
+                callbacks.onRegistrationLockSnapshot?.(payload, snap.metadata.fromCache);
+              }
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      }
+      if (callbacks.onAppSettingsSnapshot) {
+        unsubscribers.push(
+          onSnapshot(
+            doc(db, 'appConfig', 'appSettings'),
+            (snap) => {
+              if (!snap.exists()) return;
+              const payload = snap.data().payload as Partial<AppSettings> | undefined;
+              if (payload && typeof payload === 'object') {
+                callbacks.onAppSettingsSnapshot?.(payload, snap.metadata.fromCache);
+              }
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      }
+    }
+
+    // 7. auditLogs (admin only per firestore.rules)
     if (admin && callbacks.onAuditLogsSnapshot) {
       const q = query(collection(db, 'auditLogs'), limit(200));
       unsubscribers.push(

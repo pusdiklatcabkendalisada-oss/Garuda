@@ -8,12 +8,13 @@ interface AccountsViewProps {
   currentUser: UserAccount;
   accounts: UserAccount[];
   participants: Participant[];
-  onCreateAccount: (account: UserAccount) => void;
+  onCreateAccount: (account: UserAccount) => Promise<void> | void;
   onUpdateAccountStatus: (
     accountId: string,
     status: AccountStatus,
     rejectionNote?: string
   ) => void;
+  onUpdateAccountRole?: (accountId: string, role: UserRole) => void;
   onUpdateTrainerGolongan: (accountId: string, golongan: Golongan) => void;
   onRequestClearSampleData?: () => void;
 }
@@ -37,6 +38,7 @@ export function AccountsView({
   participants,
   onCreateAccount,
   onUpdateAccountStatus,
+  onUpdateAccountRole,
   onUpdateTrainerGolongan,
   onRequestClearSampleData,
 }: AccountsViewProps) {
@@ -76,16 +78,22 @@ export function AccountsView({
     });
   }, [accounts, filterRole, filterStatus]);
 
-  function handleCreateNonGudep(e: React.FormEvent) {
+  const [creating, setCreating] = useState(false);
+
+  async function handleCreateNonGudep(e: React.FormEvent) {
     e.preventDefault();
     if (!newNama.trim() || !newUsername.trim() || !newEmail.trim() || !newPassword.trim()) {
       setFormError('Mohon lengkapi nama, username, email, dan kata sandi akun.');
       return;
     }
+    if (newPassword.trim().length < 6) {
+      setFormError('Kata sandi minimal 6 karakter untuk keamanan Firebase Auth.');
+      return;
+    }
     const exists = accounts.some(
       (a) =>
         a.username.toLowerCase() === newUsername.trim().toLowerCase() ||
-        a.email.toLowerCase() === newEmail.trim().toLowerCase()
+        (a.email && a.email.toLowerCase() === newEmail.trim().toLowerCase())
     );
     if (exists) {
       setFormError('Username atau email sudah digunakan.');
@@ -109,14 +117,23 @@ export function AccountsView({
       approvedAt: new Date().toISOString().slice(0, 10),
     };
 
-    onCreateAccount(created);
-    setCreateOpen(false);
-    setNewNama('');
-    setNewUsername('');
-    setNewEmail('');
-    setNewPassword('');
-    setNewNoHp('');
+    setCreating(true);
     setFormError('');
+    try {
+      await onCreateAccount(created);
+      setCreateOpen(false);
+      setNewNama('');
+      setNewUsername('');
+      setNewEmail('');
+      setNewPassword('');
+      setNewNoHp('');
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Gagal membuat akun di Firebase Auth.'
+      );
+    } finally {
+      setCreating(false);
+    }
   }
 
   return (
@@ -328,7 +345,25 @@ export function AccountsView({
                       <div className="text-stone-500">{acc.email}</div>
                     </td>
                     <td className="py-3 px-4 align-top font-medium text-stone-800 whitespace-nowrap">
-                      {ROLE_MAP[acc.role].name}
+                      {isSuperAdmin && onUpdateAccountRole && acc.id !== currentUser.id ? (
+                        <select
+                          value={acc.role}
+                          onChange={(e) => {
+                            const val = e.target.value as UserRole;
+                            if (val && val !== acc.role) onUpdateAccountRole(acc.id, val);
+                          }}
+                          aria-label={`Peran untuk ${acc.nama}`}
+                          className="px-2 py-1 text-[11px] font-semibold border border-stone-300 bg-white text-stone-900 rounded"
+                        >
+                          {(Object.keys(ROLE_MAP) as UserRole[]).map((r) => (
+                            <option key={r} value={r}>
+                              {ROLE_MAP[r].name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        ROLE_MAP[acc.role].name
+                      )}
                     </td>
                     <td className="py-3 px-4 align-top whitespace-nowrap">
                       {acc.role === 'pelatih_pusdik' ? (
@@ -442,6 +477,12 @@ export function AccountsView({
             </div>
 
             <form onSubmit={handleCreateNonGudep} className="p-6 space-y-4 overflow-y-auto">
+              <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                <strong>Catatan Login Google:</strong> Untuk sinkronisasi realtime lintas perangkat,
+                minta staf masuk sekali memakai <strong>Akun Google</strong> di halaman login, lalu
+                ubah perannya langsung di kolom <strong>Peran</strong> pada tabel akun (tanpa perlu
+                kata sandi).
+              </div>
               {formError && (
                 <div className="px-3 py-2 bg-red-50 border border-red-200 text-xs text-red-800">
                   {formError}
@@ -550,7 +591,7 @@ export function AccountsView({
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min. 4 karakter"
+                  placeholder="Min. 6 karakter"
                   className="w-full px-3 py-2 text-sm border border-stone-300 bg-white"
                 />
               </label>
@@ -565,9 +606,10 @@ export function AccountsView({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer"
+                  disabled={creating}
+                  className="px-5 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 cursor-pointer"
                 >
-                  Buat & Aktifkan Akun
+                  {creating ? 'Membuat akun...' : 'Buat & Aktifkan Akun'}
                 </button>
               </div>
             </form>
