@@ -322,7 +322,12 @@ function timestampToIso(val: unknown, fallback = new Date().toISOString()): stri
 export async function isFirebaseAdminUser(): Promise<boolean> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return false;
-  if (user.email === 'um.sukosewu@gmail.com') return true;
+  if (
+    user.email === 'um.sukosewu@gmail.com' ||
+    user.email === 'pusdiklatcabkendalisada@gmail.com'
+  ) {
+    return true;
+  }
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -426,12 +431,134 @@ export async function pushBatchToFirestore(sb: SelectionBatch): Promise<void> {
   }
 }
 
-export async function deleteDraftBatchFromFirestore(batchId: string): Promise<void> {
+export async function deleteBatchFromFirestore(batchId: string): Promise<void> {
   if (!auth.currentUser) return;
   try {
     await deleteDoc(doc(db, 'selectionBatches', batchId));
   } catch (err) {
     console.warn('Firestore realtime batch delete skipped:', err);
+  }
+}
+
+export const deleteDraftBatchFromFirestore = deleteBatchFromFirestore;
+
+export async function deleteMasterFromFirestore(masterId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await deleteDoc(doc(db, 'garudaMaster', masterId));
+  } catch (err) {
+    console.warn('Firestore realtime master delete skipped:', err);
+  }
+}
+
+export async function deleteParticipationFromFirestore(participationId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await deleteDoc(doc(db, 'garudaParticipation', participationId));
+  } catch (err) {
+    console.warn('Firestore realtime participation delete skipped:', err);
+  }
+}
+
+export async function deleteDuplicateReportFromFirestore(reportId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await deleteDoc(doc(db, 'duplicateReports', reportId));
+  } catch (err) {
+    console.warn('Firestore realtime duplicate report delete skipped:', err);
+  }
+}
+
+export interface RemoteSyncState {
+  clearRevision: number;
+  lastClearedAt: string;
+  lastClearedByName: string;
+}
+
+/**
+ * Mengosongkan seluruh koleksi data contoh di Cloud Firestore secara berurutan
+ * dan menaikkan penanda `syncState/global` agar semua akun/perangkat lain ikut
+ * terhapus secara realtime.
+ */
+export async function clearAllDataInFirestore(
+  actorName: string
+): Promise<{ deletedCount: number; clearRevision: number }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Akun Google belum terhubung atau belum terverifikasi.');
+  }
+  const uid = user.uid;
+  const admin = await isFirebaseAdminUser();
+  const collectionsInOrder = [
+    'duplicateReports',
+    'garudaParticipation',
+    'garudaMaster',
+    'selectionBatches',
+  ] as const;
+
+  let deletedCount = 0;
+
+  try {
+    for (const colName of collectionsInOrder) {
+      const q = admin
+        ? query(collection(db, colName), limit(500))
+        : query(collection(db, colName), where('ownerUid', '==', uid), limit(500));
+      let hasMore = true;
+      while (hasMore) {
+        const snap = await getDocs(q);
+        if (snap.empty) {
+          hasMore = false;
+          break;
+        }
+        const chunks = chunkArray(snap.docs, 400);
+        for (const chunk of chunks) {
+          const wb = writeBatch(db);
+          for (const d of chunk) {
+            wb.delete(d.ref);
+          }
+          await wb.commit();
+          deletedCount += chunk.length;
+        }
+        if (snap.size < 500) {
+          hasMore = false;
+        }
+      }
+    }
+
+    const syncRef = doc(db, 'syncState', 'global');
+    const syncSnap = await getDoc(syncRef);
+    const prevRev = syncSnap.exists() ? Number(syncSnap.data().clearRevision || 0) : 0;
+    const nextRev = prevRev + 1;
+    const nowIso = new Date().toISOString();
+
+    await setDoc(syncRef, {
+      id: 'global',
+      clearRevision: nextRev,
+      lastClearedAt: clampStr(nowIso, 40),
+      lastClearedByName: clampStr(actorName, 120, 'Super Admin'),
+      updatedByUid: uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    const auditId = `log-clear-${Date.now()}`;
+    await setDoc(doc(db, 'auditLogs', auditId), {
+      id: auditId,
+      action: 'CLEAR_SAMPLE_DATA',
+      entityType: 'system',
+      entityId: 'all-collections',
+      actorUid: uid,
+      actorName: clampStr(actorName || user.displayName || user.email || 'Super Admin', 120),
+      actorRole: 'super_admin',
+      summary: clampStr(
+        `Pengosongan Cloud Firestore oleh ${actorName}: ${deletedCount} dokumen dihapus (revisi sinkronisasi #${nextRev}).`,
+        400
+      ),
+      createdAt: serverTimestamp(),
+    });
+
+    return { deletedCount, clearRevision: nextRev };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'all-collections');
   }
 }
 
@@ -524,11 +651,36 @@ export async function pushAuditLogToFirestore(entry: AuditLogEntry): Promise<voi
 }
 
 export interface RealtimeFirestoreCallbacks {
-  onBatchesSnapshot?: (batches: SelectionBatch[], hasPendingWrites: boolean) => void;
-  onMastersSnapshot?: (masters: GarudaMaster[], hasPendingWrites: boolean) => void;
-  onParticipationsSnapshot?: (participations: GarudaParticipation[], hasPendingWrites: boolean) => void;
-  onDuplicateReportsSnapshot?: (reports: DuplicateReport[], hasPendingWrites: boolean) => void;
-  onAuditLogsSnapshot?: (logs: AuditLogEntry[], hasPendingWrites: boolean) => void;
+  onBatchesSnapshot?: (
+    batches: SelectionBatch[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
+  onMastersSnapshot?: (
+    masters: GarudaMaster[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
+  onParticipationsSnapshot?: (
+    participations: GarudaParticipation[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
+  onDuplicateReportsSnapshot?: (
+    reports: DuplicateReport[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
+  onAuditLogsSnapshot?: (
+    logs: AuditLogEntry[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
+  onSyncStateSnapshot?: (
+    state: RemoteSyncState,
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
   onError?: (err: Error) => void;
 }
 
@@ -553,6 +705,29 @@ export function subscribeToRealtimeFirestore(
 
     const uid = user.uid;
 
+    // 0. syncState/global — propagates cross-account clear/delete revisions immediately
+    if (callbacks.onSyncStateSnapshot) {
+      unsubscribers.push(
+        onSnapshot(
+          doc(db, 'syncState', 'global'),
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data();
+            callbacks.onSyncStateSnapshot?.(
+              {
+                clearRevision: Number(data.clearRevision || 0),
+                lastClearedAt: String(data.lastClearedAt || ''),
+                lastClearedByName: String(data.lastClearedByName || 'Super Admin'),
+              },
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
+          },
+          (err) => callbacks.onError?.(err)
+        )
+      );
+    }
+
     // 1. selectionBatches
     if (callbacks.onBatchesSnapshot) {
       const q = admin
@@ -562,7 +737,6 @@ export function subscribeToRealtimeFirestore(
         onSnapshot(
           q,
           (snap) => {
-            if (snap.empty) return;
             const list: SelectionBatch[] = snap.docs.map((d) => {
               const data = d.data();
               return {
@@ -584,7 +758,11 @@ export function subscribeToRealtimeFirestore(
                 updatedAt: timestampToIso(data.updatedAt),
               };
             });
-            callbacks.onBatchesSnapshot?.(list, snap.metadata.hasPendingWrites);
+            callbacks.onBatchesSnapshot?.(
+              list,
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
           },
           (err) => callbacks.onError?.(err)
         )
@@ -600,7 +778,6 @@ export function subscribeToRealtimeFirestore(
         onSnapshot(
           q,
           (snap) => {
-            if (snap.empty) return;
             const list: GarudaMaster[] = snap.docs.map((d) => {
               const data = d.data();
               return {
@@ -624,7 +801,11 @@ export function subscribeToRealtimeFirestore(
                 updatedAt: timestampToIso(data.updatedAt),
               };
             });
-            callbacks.onMastersSnapshot?.(list, snap.metadata.hasPendingWrites);
+            callbacks.onMastersSnapshot?.(
+              list,
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
           },
           (err) => callbacks.onError?.(err)
         )
@@ -640,7 +821,6 @@ export function subscribeToRealtimeFirestore(
         onSnapshot(
           q,
           (snap) => {
-            if (snap.empty) return;
             const list: GarudaParticipation[] = snap.docs.map((d) => {
               const data = d.data();
               return {
@@ -673,7 +853,11 @@ export function subscribeToRealtimeFirestore(
                 updatedAt: timestampToIso(data.updatedAt),
               };
             });
-            callbacks.onParticipationsSnapshot?.(list, snap.metadata.hasPendingWrites);
+            callbacks.onParticipationsSnapshot?.(
+              list,
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
           },
           (err) => callbacks.onError?.(err)
         )
@@ -689,7 +873,6 @@ export function subscribeToRealtimeFirestore(
         onSnapshot(
           q,
           (snap) => {
-            if (snap.empty) return;
             const list: DuplicateReport[] = snap.docs.map((d) => {
               const data = d.data();
               return {
@@ -707,7 +890,11 @@ export function subscribeToRealtimeFirestore(
                 updatedAt: timestampToIso(data.updatedAt),
               };
             });
-            callbacks.onDuplicateReportsSnapshot?.(list, snap.metadata.hasPendingWrites);
+            callbacks.onDuplicateReportsSnapshot?.(
+              list,
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
           },
           (err) => callbacks.onError?.(err)
         )
@@ -721,7 +908,6 @@ export function subscribeToRealtimeFirestore(
         onSnapshot(
           q,
           (snap) => {
-            if (snap.empty) return;
             const list: AuditLogEntry[] = snap.docs
               .map((d) => {
                 const data = d.data();
@@ -739,7 +925,11 @@ export function subscribeToRealtimeFirestore(
                 };
               })
               .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-            callbacks.onAuditLogsSnapshot?.(list, snap.metadata.hasPendingWrites);
+            callbacks.onAuditLogsSnapshot?.(
+              list,
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
           },
           (err) => callbacks.onError?.(err)
         )

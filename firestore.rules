@@ -30,7 +30,10 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'um.sukosewu@gmail.com';
+      return isVerified() && (
+        request.auth.token.email == 'um.sukosewu@gmail.com' ||
+        request.auth.token.email == 'pusdiklatcabkendalisada@gmail.com'
+      );
     }
 
     function isAdmin() {
@@ -392,6 +395,29 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidSyncState(data) {
+      return data.keys().hasAll([
+        'id',
+        'clearRevision',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'clearRevision',
+          'lastClearedAt',
+          'lastClearedByName',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.clearRevision is number && data.clearRevision >= 0 && data.clearRevision <= 1000000 &&
+        isOptString(data, 'lastClearedAt', 40) &&
+        isOptString(data, 'lastClearedByName', 120) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
     // === Collection Rules ===
 
     // 1. User RBAC Profiles (non-PII)
@@ -464,8 +490,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         existing().status != 'arsip' &&
         incoming().updatedAt == request.time;
-      // Only allow removing empty draft batches (not active or archived)
-      allow delete: if isValidId(batchId) && isAdmin() && existing().status == 'draft';
+      // Super Admin / Admin Kwarcab may delete empty draft batches or clear sample data
+      allow delete: if isValidId(batchId) && isAdmin();
     }
 
     // 3. Database Induk — Permanent Individual Profiles
@@ -511,8 +537,8 @@ service cloud.firestore {
             ])
           )
         );
-      // Permanent database: never allow deleting master profiles except bootstrapped admin maintenance
-      allow delete: if isValidId(masterId) && isBootstrappedAdmin();
+      // Only verified admins may delete master profiles (e.g., Super Admin clear sample data)
+      allow delete: if isValidId(masterId) && isAdmin();
     }
 
     // 4. Period Participation Records (linked strictly to one existing garudaMaster)
@@ -559,8 +585,8 @@ service cloud.firestore {
             ])
           )
         );
-      // Historical participations are permanent; deletion forbidden except bootstrapped admin
-      allow delete: if isValidId(participationId) && isBootstrappedAdmin();
+      // Only verified admins may delete participation records (e.g., Super Admin clear sample data)
+      allow delete: if isValidId(participationId) && isAdmin();
     }
 
     // 5. Duplicate Detection & Manual Verification Reports
@@ -594,7 +620,7 @@ service cloud.firestore {
           'resolvedByName',
           'updatedAt'
         ]);
-      allow delete: if isValidId(reportId) && isBootstrappedAdmin();
+      allow delete: if isValidId(reportId) && isAdmin();
     }
 
     // 6. Immutable Append-Only Audit Logs
@@ -607,6 +633,33 @@ service cloud.firestore {
         incoming().actorUid == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // 7. Global Sync Revision Pointer (realtime cross-account delete/clear signal)
+    match /syncState/{stateId} {
+      allow get: if isValidId(stateId) && isVerified() && (
+        isAdmin() || isStaffReviewer() || existing().updatedByUid == request.auth.uid
+      );
+      allow list: if false;
+      allow create: if isValidId(stateId) && isAdmin() &&
+        isValidSyncState(incoming()) &&
+        incoming().id == stateId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(stateId) && isAdmin() &&
+        isValidSyncState(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().clearRevision >= existing().clearRevision &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'clearRevision',
+          'lastClearedAt',
+          'lastClearedByName',
+          'updatedByUid',
+          'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

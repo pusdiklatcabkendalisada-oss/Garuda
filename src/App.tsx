@@ -62,7 +62,11 @@ import { INITIAL_SCHEDULE_STAGES } from './data/sopData';
 import type { ParsedInterviewRow } from './lib/interviewExcel';
 import {
   auth,
-  deleteDraftBatchFromFirestore,
+  clearAllDataInFirestore,
+  deleteBatchFromFirestore,
+  deleteDuplicateReportFromFirestore,
+  deleteMasterFromFirestore,
+  deleteParticipationFromFirestore,
   pushAuditLogToFirestore,
   pushBatchToFirestore,
   pushDuplicateReportToFirestore,
@@ -108,6 +112,7 @@ const STORAGE_KEY_AUDIT = 'sigaruda_bjn_audit_v1';
 const STORAGE_KEY_BATCHES = 'sigaruda_bjn_batches_v1';
 const STORAGE_KEY_INTERVIEW_TEMPLATES = 'sigaruda_bjn_interview_templates_v1';
 const STORAGE_KEY_APP_SETTINGS = 'sigaruda_bjn_app_settings_v1';
+const STORAGE_KEY_CLEAR_REV = 'sigaruda_bjn_clear_rev_v1';
 const DEFAULT_LOCK: RegistrationLockState = {
   registrationClosed: false,
   dataFinalized: false,
@@ -281,6 +286,24 @@ export default function App() {
     duplicateReports: new Map(),
     auditLogs: new Set(),
   });
+  const hasRemoteNonEmptyRef = useRef<{
+    batches: boolean;
+    garudaMasters: boolean;
+    garudaParticipations: boolean;
+    duplicateReports: boolean;
+  }>({
+    batches: false,
+    garudaMasters: false,
+    garudaParticipations: false,
+    duplicateReports: false,
+  });
+  const lastAppliedClearRevRef = useRef<number>((() => {
+    try {
+      return Number(localStorage.getItem(STORAGE_KEY_CLEAR_REV) || 0) || 0;
+    } catch {
+      return 0;
+    }
+  })());
   const isMountedRef = useRef(false);
   const lastRemoteToastAtRef = useRef(0);
   const activeBatchIdRef = useRef<string | null>(activeBatch?.id ?? null);
@@ -293,25 +316,40 @@ export default function App() {
     setToast(message);
   }
 
-  function mergeByIdLww<T extends { id: string; updatedAt?: string }>(
-    localItems: T[],
-    remoteItems: T[]
-  ): T[] {
-    const map = new Map<string, T>();
-    for (const item of localItems) map.set(item.id, item);
-    for (const r of remoteItems) {
-      const existing = map.get(r.id);
-      if (!existing) {
-        map.set(r.id, r);
-      } else {
-        const localTs = existing.updatedAt || '';
-        const remoteTs = r.updatedAt || '';
-        if (!localTs || remoteTs >= localTs) {
-          map.set(r.id, r);
-        }
-      }
+  function applyRemoteClearLocally(nextRev: number, clearedByName?: string) {
+    lastAppliedClearRevRef.current = nextRev;
+    try {
+      localStorage.setItem(STORAGE_KEY_CLEAR_REV, String(nextRev));
+    } catch {
+      // ignore storage errors
     }
-    return Array.from(map.values());
+    hasRemoteNonEmptyRef.current = {
+      batches: true,
+      garudaMasters: true,
+      garudaParticipations: true,
+      duplicateReports: true,
+    };
+    prevDocsForFirestoreRef.current = {
+      batches: new Map(),
+      garudaMasters: new Map(),
+      garudaParticipations: new Map(),
+      duplicateReports: new Map(),
+      auditLogs: new Set(),
+    };
+    skipFirestorePushRef.current.add('batches');
+    skipFirestorePushRef.current.add('garudaMasters');
+    skipFirestorePushRef.current.add('garudaParticipations');
+    skipFirestorePushRef.current.add('duplicateReports');
+    setParticipants([]);
+    setBatches([]);
+    setGarudaMasters([]);
+    setGarudaParticipations([]);
+    setDuplicateReports([]);
+    setRegistrationLock(DEFAULT_LOCK);
+    setSelectedParticipant(null);
+    notifyRemoteUpdate(
+      `Data telah dikosongkan secara realtime${clearedByName ? ` oleh ${clearedByName}` : ''}.`
+    );
   }
 
   // Subscribe to cross-tab / cross-account BroadcastChannel & storage events
@@ -400,69 +438,123 @@ export default function App() {
       if (!fbUser || !fbUser.emailVerified) return;
 
       unsubFirestore = subscribeToRealtimeFirestore({
-        onBatchesSnapshot: (remote, hasPendingWrites) => {
-          if (hasPendingWrites) return;
+        onSyncStateSnapshot: (remoteState, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          if (remoteState.clearRevision > lastAppliedClearRevRef.current) {
+            applyRemoteClearLocally(remoteState.clearRevision, remoteState.lastClearedByName);
+          }
+        },
+        onBatchesSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const allowEmpty =
+            hasRemoteNonEmptyRef.current.batches || lastAppliedClearRevRef.current > 0;
+          if (remote.length === 0 && !allowEmpty) return;
+          if (remote.length > 0) hasRemoteNonEmptyRef.current.batches = true;
+
+          const nextSorted = [...remote].sort(
+            (a, b) => b.tahun - a.tahun || a.batchNumber - b.batchNumber
+          );
+          prevDocsForFirestoreRef.current.batches = new Map(
+            nextSorted.map((b) => [b.id, JSON.stringify(b)])
+          );
           setBatches((prev) => {
             const prevJson = JSON.stringify(prev);
-            const merged = mergeByIdLww(prev, remote).sort(
-              (a, b) => b.tahun - a.tahun || a.batchNumber - b.batchNumber
-            );
-            for (const b of remote) {
-              prevDocsForFirestoreRef.current.batches.set(b.id, JSON.stringify(b));
-            }
-            if (JSON.stringify(merged) === prevJson) return prev;
+            const nextJson = JSON.stringify(nextSorted);
+            if (nextJson === prevJson) return prev;
             skipFirestorePushRef.current.add('batches');
-            const nextActiveId = merged.find((b) => b.status === 'aktif')?.id ?? null;
+            const nextActiveId = nextSorted.find((b) => b.status === 'aktif')?.id ?? null;
             if (nextActiveId !== activeBatchIdRef.current) {
               setSelectedParticipant(null);
             }
-            notifyRemoteUpdate('Data database batch disinkronkan dari Cloud Firestore.');
-            return merged;
+            notifyRemoteUpdate(
+              nextSorted.length < prev.length
+                ? 'Penghapusan database batch disinkronkan secara realtime.'
+                : 'Data database batch disinkronkan dari Cloud Firestore.'
+            );
+            return nextSorted;
           });
         },
-        onMastersSnapshot: (remote, hasPendingWrites) => {
-          if (hasPendingWrites) return;
+        onMastersSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const allowEmpty =
+            hasRemoteNonEmptyRef.current.garudaMasters || lastAppliedClearRevRef.current > 0;
+          if (remote.length === 0 && !allowEmpty) return;
+          if (remote.length > 0) hasRemoteNonEmptyRef.current.garudaMasters = true;
+
+          prevDocsForFirestoreRef.current.garudaMasters = new Map(
+            remote.map((m) => [m.id, JSON.stringify(m)])
+          );
           setGarudaMasters((prev) => {
             const prevJson = JSON.stringify(prev);
-            const merged = mergeByIdLww(prev, remote);
-            for (const m of remote) {
-              prevDocsForFirestoreRef.current.garudaMasters.set(m.id, JSON.stringify(m));
-            }
-            if (JSON.stringify(merged) === prevJson) return prev;
+            const nextJson = JSON.stringify(remote);
+            if (nextJson === prevJson) return prev;
             skipFirestorePushRef.current.add('garudaMasters');
-            notifyRemoteUpdate('Database Induk disinkronkan dari Cloud Firestore.');
-            return merged;
+            notifyRemoteUpdate(
+              remote.length < prev.length
+                ? 'Penghapusan data Database Induk disinkronkan secara realtime.'
+                : 'Database Induk disinkronkan dari Cloud Firestore.'
+            );
+            return remote;
           });
         },
-        onParticipationsSnapshot: (remote, hasPendingWrites) => {
-          if (hasPendingWrites) return;
+        onParticipationsSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const allowEmpty =
+            hasRemoteNonEmptyRef.current.garudaParticipations ||
+            lastAppliedClearRevRef.current > 0;
+          if (remote.length === 0 && !allowEmpty) return;
+          if (remote.length > 0) hasRemoteNonEmptyRef.current.garudaParticipations = true;
+
+          prevDocsForFirestoreRef.current.garudaParticipations = new Map(
+            remote.map((p) => [p.id, JSON.stringify(p)])
+          );
           setGarudaParticipations((prev) => {
             const prevJson = JSON.stringify(prev);
-            const merged = mergeByIdLww(prev, remote);
-            for (const p of remote) {
-              prevDocsForFirestoreRef.current.garudaParticipations.set(p.id, JSON.stringify(p));
-            }
-            if (JSON.stringify(merged) === prevJson) return prev;
+            const nextJson = JSON.stringify(remote);
+            if (nextJson === prevJson) return prev;
             skipFirestorePushRef.current.add('garudaParticipations');
-            notifyRemoteUpdate('Riwayat partisipasi disinkronkan dari Cloud Firestore.');
-            return merged;
+            const remoteRegSet = new Set(remote.map((p) => p.noRegistrasi));
+            const removedRegs = new Set(
+              prev.filter((gp) => !remoteRegSet.has(gp.noRegistrasi)).map((gp) => gp.noRegistrasi)
+            );
+            if (removedRegs.size > 0) {
+              setParticipants((prevP) => {
+                const filtered = prevP.filter((item) => !removedRegs.has(item.noRegistrasi));
+                return filtered.length === prevP.length ? prevP : filtered;
+              });
+              setSelectedParticipant((prevSel) =>
+                prevSel && removedRegs.has(prevSel.noRegistrasi) ? null : prevSel
+              );
+            }
+            notifyRemoteUpdate(
+              remote.length < prev.length
+                ? 'Penghapusan riwayat partisipasi disinkronkan secara realtime.'
+                : 'Riwayat partisipasi disinkronkan dari Cloud Firestore.'
+            );
+            return remote;
           });
         },
-        onDuplicateReportsSnapshot: (remote, hasPendingWrites) => {
-          if (hasPendingWrites) return;
+        onDuplicateReportsSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const allowEmpty =
+            hasRemoteNonEmptyRef.current.duplicateReports || lastAppliedClearRevRef.current > 0;
+          if (remote.length === 0 && !allowEmpty) return;
+          if (remote.length > 0) hasRemoteNonEmptyRef.current.duplicateReports = true;
+
+          prevDocsForFirestoreRef.current.duplicateReports = new Map(
+            remote.map((r) => [r.id, JSON.stringify(r)])
+          );
           setDuplicateReports((prev) => {
             const prevJson = JSON.stringify(prev);
-            const merged = mergeByIdLww(prev, remote);
-            for (const r of remote) {
-              prevDocsForFirestoreRef.current.duplicateReports.set(r.id, JSON.stringify(r));
-            }
-            if (JSON.stringify(merged) === prevJson) return prev;
+            const nextJson = JSON.stringify(remote);
+            if (nextJson === prevJson) return prev;
             skipFirestorePushRef.current.add('duplicateReports');
-            return merged;
+            return remote;
           });
         },
-        onAuditLogsSnapshot: (remote, hasPendingWrites) => {
-          if (hasPendingWrites) return;
+        onAuditLogsSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          if (remote.length === 0) return;
           setAuditLogs((prev) => {
             const prevJson = JSON.stringify(prev);
             const map = new Map<string, AuditLogEntry>();
@@ -573,6 +665,9 @@ export default function App() {
     for (const m of garudaMasters) {
       if (prevMap.get(m.id) !== nextMap.get(m.id)) void pushMasterToFirestore(m);
     }
+    for (const oldId of prevMap.keys()) {
+      if (!nextMap.has(oldId)) void deleteMasterFromFirestore(oldId);
+    }
     prevDocsForFirestoreRef.current.garudaMasters = nextMap;
   }, [garudaMasters]);
 
@@ -591,6 +686,9 @@ export default function App() {
     for (const p of garudaParticipations) {
       if (prevMap.get(p.id) !== nextMap.get(p.id)) void pushParticipationToFirestore(p);
     }
+    for (const oldId of prevMap.keys()) {
+      if (!nextMap.has(oldId)) void deleteParticipationFromFirestore(oldId);
+    }
     prevDocsForFirestoreRef.current.garudaParticipations = nextMap;
   }, [garudaParticipations]);
 
@@ -606,6 +704,9 @@ export default function App() {
     const prevMap = prevDocsForFirestoreRef.current.duplicateReports;
     for (const r of duplicateReports) {
       if (prevMap.get(r.id) !== nextMap.get(r.id)) void pushDuplicateReportToFirestore(r);
+    }
+    for (const oldId of prevMap.keys()) {
+      if (!nextMap.has(oldId)) void deleteDuplicateReportFromFirestore(oldId);
     }
     prevDocsForFirestoreRef.current.duplicateReports = nextMap;
   }, [duplicateReports]);
@@ -640,7 +741,7 @@ export default function App() {
       if (prevMap.get(b.id) !== nextMap.get(b.id)) void pushBatchToFirestore(b);
     }
     for (const oldId of prevMap.keys()) {
-      if (!nextMap.has(oldId)) void deleteDraftBatchFromFirestore(oldId);
+      if (!nextMap.has(oldId)) void deleteBatchFromFirestore(oldId);
     }
     prevDocsForFirestoreRef.current.batches = nextMap;
   }, [batches]);
@@ -1807,6 +1908,27 @@ export default function App() {
   function handleClearAllSampleData() {
     if (!currentUser || currentUser.role !== 'super_admin') return;
     const preservedAccounts = accounts.filter((a) => a.id === currentUser.id);
+    const hasGoogleAuth = Boolean(auth.currentUser?.emailVerified);
+    // Cegah useEffect individual delete bertabrakan dengan batch clear di Firestore
+    if (hasGoogleAuth) {
+      skipFirestorePushRef.current.add('batches');
+      skipFirestorePushRef.current.add('garudaMasters');
+      skipFirestorePushRef.current.add('garudaParticipations');
+      skipFirestorePushRef.current.add('duplicateReports');
+    }
+    hasRemoteNonEmptyRef.current = {
+      batches: true,
+      garudaMasters: true,
+      garudaParticipations: true,
+      duplicateReports: true,
+    };
+    prevDocsForFirestoreRef.current = {
+      batches: new Map(),
+      garudaMasters: new Map(),
+      garudaParticipations: new Map(),
+      duplicateReports: new Map(),
+      auditLogs: prevDocsForFirestoreRef.current.auditLogs,
+    };
     setAccounts(preservedAccounts.length > 0 ? preservedAccounts : [currentUser]);
     setParticipants([]);
     setGarudaMasters([]);
@@ -1831,13 +1953,43 @@ export default function App() {
         timestamp: new Date().toISOString(),
       },
     ]);
-    setToast(
-      'Seluruh data contoh berhasil dikosongkan. Silakan buat batch baru di menu Database Batch.'
-    );
+
+    if (hasGoogleAuth) {
+      setToast('Menghapus data di Cloud Firestore dan menyinkronkan ke semua akun...');
+      void clearAllDataInFirestore(currentUser.nama)
+        .then((res) => {
+          lastAppliedClearRevRef.current = res.clearRevision;
+          try {
+            localStorage.setItem(STORAGE_KEY_CLEAR_REV, String(res.clearRevision));
+          } catch {
+            // ignore storage errors
+          }
+          setToast(
+            `Berhasil mengosongkan ${res.deletedCount} dokumen di Cloud Firestore secara realtime.`
+          );
+        })
+        .catch((err) => {
+          console.error('Clear Firestore failed:', err);
+          setToast(
+            'Data lokal dikosongkan, namun penghapusan Cloud Firestore gagal. Pastikan akun Google admin terhubung.'
+          );
+        });
+    } else {
+      setToast(
+        'Data contoh lokal dikosongkan. Hubungkan akun Google di Database Induk agar penghapusan tersinkronisasi realtime ke semua akun online.'
+      );
+    }
   }
 
   function handleResetDemoData() {
     if (role !== 'super_admin') return;
+    lastAppliedClearRevRef.current = 0;
+    hasRemoteNonEmptyRef.current = {
+      batches: false,
+      garudaMasters: false,
+      garudaParticipations: false,
+      duplicateReports: false,
+    };
     setAccounts(INITIAL_ACCOUNTS);
     setParticipants(INITIAL_PARTICIPANTS);
     setStages(INITIAL_SCHEDULE_STAGES);
@@ -1859,6 +2011,7 @@ export default function App() {
     localStorage.removeItem(STORAGE_KEY_AUDIT);
     localStorage.removeItem(STORAGE_KEY_BATCHES);
     localStorage.removeItem(STORAGE_KEY_INTERVIEW_TEMPLATES);
+    localStorage.removeItem(STORAGE_KEY_CLEAR_REV);
     setCurrentUserId(null);
     setToast('Data akun, peserta, batch, dan Database Induk dikembalikan ke kondisi awal.');
   }
@@ -2357,9 +2510,18 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950">
-              Akun Super Admin <strong>{currentUser.username}</strong> tetap dipertahankan agar Anda
-              dapat langsung membuat akun resmi dan menginput data asli.
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-1.5">
+              <div>
+                Akun Super Admin <strong>{currentUser.username}</strong> tetap dipertahankan agar
+                Anda dapat langsung membuat akun resmi dan menginput data asli.
+              </div>
+              {!auth.currentUser?.emailVerified && (
+                <div className="font-medium text-red-800">
+                  Perhatian: akun Google belum terhubung. Hubungkan akun Google di menu Database
+                  Induk terlebih dahulu agar penghapusan juga berlaku realtime di semua akun dan
+                  perangkat lain.
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

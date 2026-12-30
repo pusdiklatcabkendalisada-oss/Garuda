@@ -245,6 +245,20 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SyncState": {
+      "title": "SyncState",
+      "description": "Penanda versi sinkronisasi global untuk propagasi penghapusan dan pengosongan data secara realtime lintas akun.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clearRevision": { "type": "number" },
+        "lastClearedAt": { "type": "string", "maxLength": 40 },
+        "lastClearedByName": { "type": "string", "maxLength": 120 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clearRevision", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -279,6 +293,10 @@
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Log audit append-only seluruh aktivitas Database Induk."
+    },
+    "/syncState/{stateId}": {
+      "schema": { "$ref": "#/entities/SyncState" },
+      "description": "Penanda revisi penghapusan/pengosongan data global untuk sinkronisasi realtime lintas akun."
     }
   }
 }
