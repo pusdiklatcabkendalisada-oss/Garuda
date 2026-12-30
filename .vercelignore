@@ -1,0 +1,7 @@
+.aistudio
+firestore.rules.test.ts
+firestore.rules
+firebase-blueprint.json
+security_spec.md
+eslint.config.mjs
+metadata.json

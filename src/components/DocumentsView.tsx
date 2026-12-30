@@ -1,0 +1,438 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Printer } from 'lucide-react';
+import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
+import { SOP_DATA, STATUS_META } from '../data/sopData';
+import type { AppSettings, Participant } from '../types';
+
+export type DocType = 'kartu' | 'id' | 'sertifikat';
+
+interface DocumentsViewProps {
+  participants: Participant[];
+  initialParticipantId?: string;
+  initialDocType?: DocType;
+  appSettings?: AppSettings;
+}
+
+function VerificationMatrixSvg({ code }: { code: string }) {
+  const cells = useMemo(() => {
+    const out: boolean[] = [];
+    let seed = 0;
+    for (let i = 0; i < code.length; i++) {
+      seed = (seed * 31 + code.charCodeAt(i)) % 9973;
+    }
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        const isCorner =
+          (r < 3 && c < 3) || (r < 3 && c > 5) || (r > 5 && c < 3);
+        if (isCorner) {
+          out.push(
+            (r === 0 || r === 2 || r === 6 || r === 8 || c === 0 || c === 2 || c === 6 || c === 8) ||
+              (r === 1 && c === 1) ||
+              (r === 1 && c === 7) ||
+              (r === 7 && c === 1)
+          );
+        } else {
+          seed = (seed * 37 + r * 17 + c * 29 + 11) % 1009;
+          out.push(seed % 2 === 0);
+        }
+      }
+    }
+    return out;
+  }, [code]);
+
+  return (
+    <svg
+      viewBox="0 0 90 90"
+      className="w-16 h-16 bg-white p-1 border border-stone-300"
+      aria-label={`Kode verifikasi ${code}`}
+    >
+      {cells.map((filled, idx) => {
+        const x = (idx % 9) * 10;
+        const y = Math.floor(idx / 9) * 10;
+        return filled ? (
+          <rect key={idx} x={x} y={y} width={9.5} height={9.5} fill="#1C1917" />
+        ) : null;
+      })}
+    </svg>
+  );
+}
+
+function formatTanggalPanjang(dateStr?: string) {
+  if (!dateStr) return '18 April 2026';
+  const d = new Date(dateStr + 'T00:00:00');
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+export function DocumentsView({
+  participants,
+  initialParticipantId,
+  initialDocType = 'kartu',
+  appSettings = DEFAULT_APP_SETTINGS,
+}: DocumentsViewProps) {
+  const scoped = participants;
+
+  const [selectedId, setSelectedId] = useState<string>(
+    initialParticipantId || scoped[0]?.id || participants[0]?.id || ''
+  );
+  const [docType, setDocType] = useState<DocType>(initialDocType);
+
+  useEffect(() => {
+    if (initialParticipantId) {
+      setSelectedId(initialParticipantId);
+    }
+  }, [initialParticipantId]);
+
+  useEffect(() => {
+    setDocType(initialDocType);
+  }, [initialDocType]);
+
+  const participant =
+    scoped.find((p) => p.id === selectedId) ||
+    participants.find((p) => p.id === selectedId) ||
+    scoped[0] ||
+    participants[0];
+
+  if (!participant) {
+    return (
+      <div className="p-10 text-center border border-stone-200 bg-white text-sm text-stone-600">
+        Belum ada data peserta untuk dicetak.
+      </div>
+    );
+  }
+
+  const sop = SOP_DATA[participant.golongan];
+  const isEligibleForId = ['lulus_garuda', 'tervalidasi_pelantikan', 'dilantik'].includes(
+    participant.status
+  );
+  const isEligibleForCert = ['lulus_garuda', 'dilantik'].includes(participant.status);
+
+  const nomorSertifikatDisplay =
+    participant.nomorSertifikat ||
+    `SERT/GRD-${participant.golongan[0]}/2026/${participant.noRegistrasi.slice(-3)} (Draf)`;
+  const nomorIdDisplay =
+    participant.nomorIdPelantikan ||
+    `PLT-${participant.golongan[0]}-${participant.noRegistrasi.slice(-3)}`;
+
+  return (
+    <div className="space-y-6">
+      {/* Toolbar (hidden when printing) */}
+      <div className="no-print flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-stone-200">
+        <div>
+          <div className="text-xs font-medium text-stone-500">
+            Layanan Dokumen Resmi · Kwartir Cabang Bojonegoro
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight text-stone-900 mt-1">
+            Pusat Cetak Dokumen Peserta
+          </h1>
+          <p className="text-sm text-stone-600 mt-1">
+            Cetak Kartu Peserta, ID Peserta Pelantikan, hingga E-Sertifikat Pramuka Garuda langsung
+            ke PDF atau printer.
+          </p>
+        </div>
+
+        <button
+          onClick={() => window.print()}
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Printer className="w-4 h-4" />
+          Cetak / Simpan PDF
+        </button>
+      </div>
+
+      {/* Selector Controls (hidden when printing) */}
+      <div className="no-print flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center gap-1 p-1 bg-stone-200/70 rounded-md w-fit overflow-x-auto max-w-full">
+          <button
+            onClick={() => setDocType('kartu')}
+            className={`px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              docType === 'kartu' ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
+            }`}
+          >
+            1. Kartu Peserta
+          </button>
+          <button
+            onClick={() => setDocType('id')}
+            className={`px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              docType === 'id' ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
+            }`}
+          >
+            2. ID Peserta Pelantikan
+          </button>
+          <button
+            onClick={() => setDocType('sertifikat')}
+            className={`px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              docType === 'sertifikat' ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
+            }`}
+          >
+            3. E-Sertifikat
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label className="text-xs font-medium text-stone-600 whitespace-nowrap">
+            Pilih Peserta:
+          </label>
+          <select
+            value={participant.id}
+            onChange={(e) => setSelectedId(e.target.value)}
+            className="px-3 py-2 text-xs font-medium border border-stone-300 bg-white min-w-[240px]"
+          >
+            {(scoped.length > 0 ? scoped : participants).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.noRegistrasi} — {p.namaLengkap} ({p.golongan})
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Contextual Notice if participant not yet at stage */}
+      {docType === 'id' && !isEligibleForId && (
+        <div className="no-print px-4 py-3 border border-amber-200 bg-amber-50 text-xs text-amber-900">
+          Catatan: Status peserta saat ini adalah{' '}
+          <strong>{STATUS_META[participant.status].label}</strong>. ID Peserta Pelantikan resmi
+          diterbitkan setelah peserta dinyatakan lulus wawancara dan tervalidasi.
+        </div>
+      )}
+      {docType === 'sertifikat' && !isEligibleForCert && (
+        <div className="no-print px-4 py-3 border border-amber-200 bg-amber-50 text-xs text-amber-900">
+          Catatan: Status peserta saat ini adalah{' '}
+          <strong>{STATUS_META[participant.status].label}</strong>. E-Sertifikat resmi terbit
+          setelah dikonfirmasi Resmi Dilantik oleh Admin/Super Admin Kwarcab.
+        </div>
+      )}
+
+      {/* Printable Preview Canvas */}
+      <div className="print-area bg-stone-200/50 border border-stone-200 p-6 sm:p-10 flex justify-center overflow-x-auto">
+        {docType === 'kartu' && (
+          <div className="print-area-clean w-full max-w-[680px] bg-white border border-stone-300 shadow-sm overflow-hidden">
+            {/* Header Strip */}
+            <div
+              className="px-6 py-4 text-white flex items-center justify-between gap-4"
+              style={{ backgroundColor: '#231A16' }}
+            >
+              <div className="flex items-center gap-3.5">
+                <img
+                  src={appSettings.logoUrl}
+                  alt={`Logo ${appSettings.appName}`}
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-full object-cover border border-amber-300/60 bg-[#FAF6EB] shrink-0"
+                />
+                <div>
+                  <div className="text-[11px] tracking-wider text-amber-200 font-medium uppercase">
+                    {appSettings.organizationName}
+                  </div>
+                  <div className="text-lg font-bold tracking-tight">
+                    KARTU PESERTA UJI KECAKAPAN
+                  </div>
+                  <div className="text-xs text-stone-300">
+                    Pramuka Garuda
+                  </div>
+                </div>
+              </div>
+              <div
+                className="px-3 py-1.5 text-xs font-bold text-white shrink-0"
+                style={{ backgroundColor: sop.headerColor }}
+              >
+                {participant.golongan.toUpperCase()}
+              </div>
+            </div>
+
+            <div className="h-1.5 w-full" style={{ backgroundColor: sop.headerColor }} />
+
+            <div className="p-6 flex flex-col sm:flex-row gap-6 justify-between items-start">
+              <dl className="grid grid-cols-[140px_1fr] gap-y-2.5 gap-x-4 text-xs flex-1">
+                <dt className="text-stone-500">No. Registrasi</dt>
+                <dd className="font-mono font-bold text-stone-900 tabular-nums">
+                  {participant.noRegistrasi}
+                </dd>
+
+                <dt className="text-stone-500">Nama Lengkap</dt>
+                <dd className="font-bold text-sm text-stone-900">{participant.namaLengkap}</dd>
+
+                <dt className="text-stone-500">Satuan</dt>
+                <dd className="text-stone-800">{participant.gender}</dd>
+
+                <dt className="text-stone-500">NTA Ayo Pramuka</dt>
+                <dd className="font-mono text-stone-900 tabular-nums">{participant.ntaKta}</dd>
+
+                <dt className="text-stone-500">Pangkalan</dt>
+                <dd className="font-medium text-stone-900">{participant.namaPangkalan}</dd>
+
+                <dt className="text-stone-500">Nomor Gudep</dt>
+                <dd className="font-mono text-stone-800 tabular-nums">{participant.gudepNomor}</dd>
+
+                <dt className="text-stone-500">Kwartir Ranting</dt>
+                <dd className="text-stone-800">{participant.kwarran}</dd>
+
+                <dt className="text-stone-500">Tanggal Daftar</dt>
+                <dd className="text-stone-800">{formatTanggalPanjang(participant.tanggalDaftar)}</dd>
+              </dl>
+
+              <div className="flex flex-col items-center gap-2 shrink-0 self-center sm:self-start">
+                <VerificationMatrixSvg code={participant.noRegistrasi} />
+                <div className="text-[10px] font-mono text-stone-500 tabular-nums">
+                  {participant.noRegistrasi}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-3 bg-stone-50 border-t border-stone-200 flex items-center justify-between text-[11px] text-stone-600">
+              <span>Wajib dibawa saat Uji Kecakapan Wawancara & Gelar Karya.</span>
+              <span className="font-semibold text-stone-800">
+                Status: {STATUS_META[participant.status].label}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {docType === 'id' && (
+          <div className="print-area-clean w-[340px] bg-white border border-stone-300 shadow-sm overflow-hidden flex flex-col">
+            <div
+              className="pt-4 pb-5 px-5 text-center text-white"
+              style={{ backgroundColor: '#231A16' }}
+            >
+              <div className="w-12 h-2 rounded-full bg-white/25 mx-auto mb-4" />
+              <img
+                src={appSettings.logoUrl}
+                alt={`Logo ${appSettings.appName}`}
+                referrerPolicy="no-referrer"
+                className="w-16 h-16 rounded-full object-cover mx-auto border-2 border-amber-300 bg-[#FAF6EB]"
+              />
+              <div className="text-[10px] tracking-widest text-amber-200 mt-3 font-medium uppercase">
+                {appSettings.organizationShortName}
+              </div>
+              <div className="text-base font-bold tracking-tight mt-0.5">
+                PESERTA PELANTIKAN
+              </div>
+              <div className="text-xs text-stone-300">Pramuka Garuda</div>
+            </div>
+
+            <div
+              className="py-2 text-center text-xs font-bold tracking-widest text-white"
+              style={{ backgroundColor: sop.headerColor }}
+            >
+              {participant.golongan.toUpperCase()} GARUDA
+            </div>
+
+            <div className="p-6 text-center space-y-3 flex-1">
+              <div className="font-mono text-xs font-semibold text-stone-500 tabular-nums">
+                {nomorIdDisplay}
+              </div>
+              <div className="text-lg font-bold text-stone-900 leading-snug">
+                {participant.namaLengkap}
+              </div>
+              <div className="text-xs text-stone-600">
+                <div>{participant.namaPangkalan}</div>
+                <div className="mt-0.5">
+                  Gudep {participant.gudepNomor} · Kwarran {participant.kwarran}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-stone-200 text-xs">
+                <div className="text-stone-500">Sesi / Kursi</div>
+                <div className="font-semibold text-stone-900 mt-0.5">
+                  {participant.sesiPelantikan || 'Gelombang I — Menunggu Finalisasi'}
+                </div>
+                <div className="text-[11px] text-stone-500 mt-1">
+                  {formatTanggalPanjang(participant.tanggalPelantikan)}
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-center">
+                <VerificationMatrixSvg code={nomorIdDisplay + participant.ntaKta} />
+              </div>
+            </div>
+
+            <div className="px-4 py-2.5 bg-stone-50 border-t border-stone-200 text-center text-[10px] text-stone-500 font-mono tabular-nums">
+              {participant.nomorSk || 'SK/014/KWC-BJN/IV/2026'}
+            </div>
+          </div>
+        )}
+
+        {docType === 'sertifikat' && (
+          <div className="print-area-clean w-full max-w-[840px] aspect-[1.414/1] bg-[#FFFEFA] border-[6px] border-double border-[#785A36] p-8 sm:p-10 flex flex-col justify-between text-center relative shadow-sm">
+            <div className="space-y-2">
+              <img
+                src={appSettings.logoUrl}
+                alt={`Logo ${appSettings.appName}`}
+                referrerPolicy="no-referrer"
+                className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover mx-auto border border-[#B45309]/50"
+              />
+              <div className="text-[11px] sm:text-xs font-semibold tracking-[0.2em] text-[#785A36] uppercase">
+                {appSettings.organizationName}
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#231A16]">
+                SERTIFIKAT PRAMUKA GARUDA
+              </h2>
+              <div className="text-xs font-mono text-stone-600 tabular-nums">
+                Nomor: {nomorSertifikatDisplay}
+              </div>
+            </div>
+
+            <div className="space-y-3 my-4">
+              <div className="text-xs sm:text-sm text-stone-600">
+                Dengan ini menyatakan dan menganugerahkan kepada:
+              </div>
+              <div className="text-2xl sm:text-4xl font-bold text-[#231A16] border-b border-stone-300 pb-2 inline-block px-6">
+                {participant.namaLengkap}
+              </div>
+              <div className="text-xs sm:text-sm text-stone-700 leading-relaxed max-w-2xl mx-auto">
+                NTA Ayo Pramuka <span className="font-mono">{participant.ntaKta}</span> · Gudep{' '}
+                <span className="font-mono">{participant.gudepNomor}</span> ·{' '}
+                {participant.namaPangkalan} · Kwartir Ranting {participant.kwarran}
+              </div>
+              <div className="text-xs sm:text-sm text-stone-700 pt-1">
+                Telah memenuhi syarat kecakapan, lulus seleksi administrasi & wawancara, dan resmi
+                dikukuhkan sebagai
+              </div>
+              <div
+                className="text-lg sm:text-xl font-bold tracking-wide"
+                style={{ color: sop.headerColor }}
+              >
+                PRAMUKA {participant.golongan.toUpperCase()} GARUDA
+              </div>
+              <div className="text-[11px] text-stone-500 font-mono tabular-nums">
+                Berdasarkan Surat Keputusan No. {participant.nomorSk || 'SK/014/KWC-BJN/IV/2026'}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 items-end gap-4 pt-2 text-xs">
+              <div className="flex flex-col items-start gap-1">
+                <VerificationMatrixSvg
+                  code={`${nomorSertifikatDisplay}|${participant.noRegistrasi}`}
+                />
+                <span className="text-[10px] font-mono text-stone-500 tabular-nums">
+                  Verifikasi: {participant.noRegistrasi}
+                </span>
+              </div>
+
+              <div className="text-[11px] text-stone-500">
+                Ditetapkan di Bojonegoro
+                <br />
+                Pada tanggal {formatTanggalPanjang(participant.tanggalPelantikan)}
+              </div>
+
+              <div className="text-right">
+                <div className="text-[11px] text-stone-600">
+                  Kwartir Cabang Gerakan Pramuka
+                  <br />
+                  Bojonegoro, Ketua
+                </div>
+                <div className="h-12" />
+                <div className="font-bold text-stone-900 border-t border-stone-400 pt-1 inline-block min-w-[160px]">
+                  Ketua Kwarcab Bojonegoro
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,284 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil pengguna dan peran RBAC SIGARUDA Kwarcab Bojonegoro.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin_kwarcab", "pelatih_pusdik", "kwarran", "gudep"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["menunggu", "disetujui", "ditolak"]
+        },
+        "kwarran": { "type": "string", "maxLength": 64 },
+        "gudepNomor": { "type": "string", "maxLength": 40 },
+        "namaPangkalan": { "type": "string", "maxLength": 120 },
+        "golonganPenilai": { "type": "string", "enum": ["Siaga", "Penggalang", "Penegak", "Pandega"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nama", "role", "status", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Data PII pengguna terisolasi (email & nomor HP).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "noHp": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "GarudaMaster": {
+      "title": "GarudaMaster",
+      "description": "Profil induk permanen setiap individu calon/Pramuka Garuda lintas tahun/periode.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idInduk": { "type": "string", "minLength": 5, "maxLength": 40, "pattern": "^GRD-IND-[A-Z0-9\\-]+$" },
+        "namaLengkap": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "namaNormalized": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["Putra", "Putri"] },
+        "tempatLahir": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "tanggalLahir": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "ntaKta": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "kwarranAsal": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "gudepAsalNomor": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "namaPangkalanAsal": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["terverifikasi", "perlu_verifikasi", "duplikat_digabung"]
+        },
+        "mergedIntoMasterId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "verifiedByName": { "type": "string", "maxLength": 120 },
+        "verifiedAt": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "idInduk",
+        "namaLengkap",
+        "namaNormalized",
+        "gender",
+        "tempatLahir",
+        "tanggalLahir",
+        "ntaKta",
+        "kwarranAsal",
+        "gudepAsalNomor",
+        "namaPangkalanAsal",
+        "verificationStatus",
+        "ownerUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GarudaParticipation": {
+      "title": "GarudaParticipation",
+      "description": "Riwayat keikutsertaan peserta per tahun/periode seleksi yang terhubung ke satu garudaMaster.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idInduk": { "type": "string", "minLength": 5, "maxLength": 40, "pattern": "^GRD-IND-[A-Z0-9\\-]+$" },
+        "tahunSeleksi": { "type": "number" },
+        "periodeLabel": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "batchCode": { "type": "string", "maxLength": 24 },
+        "batchNumber": { "type": "number" },
+        "noRegistrasi": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "golongan": { "type": "string", "enum": ["Siaga", "Penggalang", "Penegak", "Pandega"] },
+        "kwarran": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "gudepNomor": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "namaPangkalan": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "namaPembina": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tanggalDaftar": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "terdaftar",
+            "revisi_klarifikasi",
+            "lolos_administrasi",
+            "tidak_lolos_admin",
+            "lulus_garuda",
+            "belum_lulus_wawancara",
+            "tervalidasi_pelantikan",
+            "dilantik"
+          ]
+        },
+        "interviewAverage": { "type": "number" },
+        "adminReviewer": { "type": "string", "maxLength": 120 },
+        "interviewReviewer": { "type": "string", "maxLength": 120 },
+        "gelarKaryaJudul": { "type": "string", "maxLength": 200 },
+        "nomorSk": { "type": "string", "maxLength": 80 },
+        "nomorSertifikat": { "type": "string", "maxLength": 80 },
+        "nomorIdPelantikan": { "type": "string", "maxLength": 64 },
+        "tanggalPelantikan": { "type": "string", "maxLength": 10 },
+        "isArchivedPeriod": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "masterId",
+        "idInduk",
+        "tahunSeleksi",
+        "periodeLabel",
+        "noRegistrasi",
+        "golongan",
+        "kwarran",
+        "gudepNomor",
+        "namaPangkalan",
+        "namaPembina",
+        "tanggalDaftar",
+        "status",
+        "isArchivedPeriod",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DuplicateReport": {
+      "title": "DuplicateReport",
+      "description": "Laporan deteksi data ganda untuk verifikasi manual oleh Admin Kwarcab.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "primaryMasterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidateMasterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matchScore": { "type": "number" },
+        "matchReasons": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": ["menunggu_verifikasi", "digabung", "individu_berbeda", "diabaikan"]
+        },
+        "resolutionNote": { "type": "string", "maxLength": 300 },
+        "resolvedByName": { "type": "string", "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "primaryMasterId",
+        "candidateMasterId",
+        "matchScore",
+        "matchReasons",
+        "status",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Catatan audit append-only seluruh perubahan pada Database Induk Pramuka Garuda.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "entityType": {
+          "type": "string",
+          "enum": ["garudaMaster", "garudaParticipation", "duplicateReport", "periode", "export", "system"]
+        },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "summary": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "periodYear": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "entityType", "entityId", "actorUid", "actorName", "actorRole", "summary", "createdAt"]
+    },
+    "SelectionBatch": {
+      "title": "SelectionBatch",
+      "description": "Database batch seleksi Pramuka Garuda (Batch 1 dan Batch 2 setiap tahun lintas periode).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchCode": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^\\d{4}-B[12]$" },
+        "tahun": { "type": "number" },
+        "batchNumber": { "type": "number" },
+        "namaBatch": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "tanggalMulaiDaftar": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "tanggalTutupDaftar": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "tanggalPelantikan": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "skNomorPrefix": { "type": "string", "maxLength": 80 },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "aktif", "ditutup", "arsip"]
+        },
+        "registrationClosed": { "type": "boolean" },
+        "dataFinalized": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "batchCode",
+        "tahun",
+        "batchNumber",
+        "namaBatch",
+        "tanggalMulaiDaftar",
+        "tanggalTutupDaftar",
+        "tanggalPelantikan",
+        "status",
+        "registrationClosed",
+        "dataFinalized",
+        "ownerUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil RBAC pengguna SIGARUDA tanpa PII."
+    },
+    "/users/{uid}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Data PII pengguna (email, noHp) terisolasi khusus pemilik dan admin."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Daftar admin tepercaya untuk pengecekan cepat di Firestore Rules."
+    },
+    "/selectionBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/SelectionBatch" },
+      "description": "Database batch seleksi (Batch 1 & Batch 2 per tahun) dikelola Super Admin."
+    },
+    "/garudaMaster/{masterId}": {
+      "schema": { "$ref": "#/entities/GarudaMaster" },
+      "description": "Database Induk permanen setiap individu peserta lintas tahun/periode."
+    },
+    "/garudaParticipation/{participationId}": {
+      "schema": { "$ref": "#/entities/GarudaParticipation" },
+      "description": "Riwayat keikutsertaan peserta per periode seleksi yang merujuk ke garudaMaster."
+    },
+    "/duplicateReports/{reportId}": {
+      "schema": { "$ref": "#/entities/DuplicateReport" },
+      "description": "Antrean deteksi data ganda untuk verifikasi manual Admin Kwarcab."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Log audit append-only seluruh aktivitas Database Induk."
+    }
+  }
+}

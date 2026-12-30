@@ -1,0 +1,612 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Global Hardened Primitives ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'um.sukosewu@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isStaffReviewer() {
+      return isVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in [
+          'super_admin',
+          'admin_kwarcab',
+          'pelatih_pusdik',
+          'kwarran'
+        ] &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'disetujui';
+    }
+
+    function isOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidIdInduk(val) {
+      return val is string && val.size() >= 5 && val.size() <= 40 && val.matches('^GRD-IND-[A-Z0-9\\-]+$');
+    }
+
+    function isValidGolongan(val) {
+      return val in ['Siaga', 'Penggalang', 'Penegak', 'Pandega'];
+    }
+
+    function isValidParticipantStatus(val) {
+      return val in [
+        'terdaftar',
+        'revisi_klarifikasi',
+        'lolos_administrasi',
+        'tidak_lolos_admin',
+        'lulus_garuda',
+        'belum_lulus_wawancara',
+        'tervalidasi_pelantikan',
+        'dilantik'
+      ];
+    }
+
+    // === Validation Blueprints ===
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'nama', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid',
+          'nama',
+          'role',
+          'status',
+          'kwarran',
+          'gudepNomor',
+          'namaPangkalan',
+          'golonganPenilai',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.role in ['super_admin', 'admin_kwarcab', 'pelatih_pusdik', 'kwarran', 'gudep'] &&
+        data.status in ['menunggu', 'disetujui', 'ditolak'] &&
+        isOptString(data, 'kwarran', 64) &&
+        isOptString(data, 'gudepNomor', 40) &&
+        isOptString(data, 'namaPangkalan', 120) &&
+        (!('golonganPenilai' in data) || isValidGolongan(data.golonganPenilai)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'noHp', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        isOptString(data, 'noHp', 32) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGarudaMaster(data) {
+      return data.keys().hasAll([
+        'id',
+        'idInduk',
+        'namaLengkap',
+        'namaNormalized',
+        'gender',
+        'tempatLahir',
+        'tanggalLahir',
+        'ntaKta',
+        'kwarranAsal',
+        'gudepAsalNomor',
+        'namaPangkalanAsal',
+        'verificationStatus',
+        'ownerUid',
+        'createdByName',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'idInduk',
+          'namaLengkap',
+          'namaNormalized',
+          'gender',
+          'tempatLahir',
+          'tanggalLahir',
+          'ntaKta',
+          'kwarranAsal',
+          'gudepAsalNomor',
+          'namaPangkalanAsal',
+          'verificationStatus',
+          'mergedIntoMasterId',
+          'ownerUid',
+          'createdByName',
+          'verifiedByName',
+          'verifiedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidIdInduk(data.idInduk) &&
+        data.namaLengkap is string && data.namaLengkap.size() >= 2 && data.namaLengkap.size() <= 120 &&
+        data.namaNormalized is string && data.namaNormalized.size() >= 2 && data.namaNormalized.size() <= 120 &&
+        data.gender in ['Putra', 'Putri'] &&
+        data.tempatLahir is string && data.tempatLahir.size() >= 2 && data.tempatLahir.size() <= 80 &&
+        isValidDateStr(data.tanggalLahir) &&
+        data.ntaKta is string && data.ntaKta.size() >= 3 && data.ntaKta.size() <= 40 &&
+        data.kwarranAsal is string && data.kwarranAsal.size() >= 2 && data.kwarranAsal.size() <= 64 &&
+        data.gudepAsalNomor is string && data.gudepAsalNomor.size() >= 1 && data.gudepAsalNomor.size() <= 40 &&
+        data.namaPangkalanAsal is string && data.namaPangkalanAsal.size() >= 2 && data.namaPangkalanAsal.size() <= 140 &&
+        data.verificationStatus in ['terverifikasi', 'perlu_verifikasi', 'duplikat_digabung'] &&
+        isOptString(data, 'mergedIntoMasterId', 128) &&
+        isValidId(data.ownerUid) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        isOptString(data, 'verifiedByName', 120) &&
+        isOptString(data, 'verifiedAt', 32) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGarudaParticipation(data) {
+      return data.keys().hasAll([
+        'id',
+        'masterId',
+        'idInduk',
+        'tahunSeleksi',
+        'periodeLabel',
+        'noRegistrasi',
+        'golongan',
+        'kwarran',
+        'gudepNomor',
+        'namaPangkalan',
+        'namaPembina',
+        'tanggalDaftar',
+        'status',
+        'isArchivedPeriod',
+        'ownerUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'masterId',
+          'idInduk',
+          'tahunSeleksi',
+          'periodeLabel',
+          'batchId',
+          'batchCode',
+          'batchNumber',
+          'noRegistrasi',
+          'golongan',
+          'kwarran',
+          'gudepNomor',
+          'namaPangkalan',
+          'namaPembina',
+          'tanggalDaftar',
+          'status',
+          'interviewAverage',
+          'adminReviewer',
+          'interviewReviewer',
+          'gelarKaryaJudul',
+          'nomorSk',
+          'nomorSertifikat',
+          'nomorIdPelantikan',
+          'tanggalPelantikan',
+          'isArchivedPeriod',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.masterId) &&
+        isValidIdInduk(data.idInduk) &&
+        data.tahunSeleksi is number && data.tahunSeleksi >= 2000 && data.tahunSeleksi <= 2100 &&
+        data.periodeLabel is string && data.periodeLabel.size() >= 4 && data.periodeLabel.size() <= 64 &&
+        isOptString(data, 'batchId', 64) &&
+        isOptString(data, 'batchCode', 24) &&
+        (!('batchNumber' in data) || data.batchNumber in [1, 2]) &&
+        data.noRegistrasi is string && data.noRegistrasi.size() >= 5 && data.noRegistrasi.size() <= 40 &&
+        isValidGolongan(data.golongan) &&
+        data.kwarran is string && data.kwarran.size() >= 2 && data.kwarran.size() <= 64 &&
+        data.gudepNomor is string && data.gudepNomor.size() >= 1 && data.gudepNomor.size() <= 40 &&
+        data.namaPangkalan is string && data.namaPangkalan.size() >= 2 && data.namaPangkalan.size() <= 140 &&
+        data.namaPembina is string && data.namaPembina.size() >= 1 && data.namaPembina.size() <= 120 &&
+        isValidDateStr(data.tanggalDaftar) &&
+        isValidParticipantStatus(data.status) &&
+        isOptNumber(data, 'interviewAverage', 0, 100) &&
+        isOptString(data, 'adminReviewer', 120) &&
+        isOptString(data, 'interviewReviewer', 120) &&
+        isOptString(data, 'gelarKaryaJudul', 200) &&
+        isOptString(data, 'nomorSk', 80) &&
+        isOptString(data, 'nomorSertifikat', 80) &&
+        isOptString(data, 'nomorIdPelantikan', 64) &&
+        (!('tanggalPelantikan' in data) || isValidDateStr(data.tanggalPelantikan)) &&
+        data.isArchivedPeriod is bool &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSelectionBatch(data) {
+      return data.keys().hasAll([
+        'id',
+        'batchCode',
+        'tahun',
+        'batchNumber',
+        'namaBatch',
+        'tanggalMulaiDaftar',
+        'tanggalTutupDaftar',
+        'tanggalPelantikan',
+        'status',
+        'registrationClosed',
+        'dataFinalized',
+        'ownerUid',
+        'createdByName',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'batchCode',
+          'tahun',
+          'batchNumber',
+          'namaBatch',
+          'tanggalMulaiDaftar',
+          'tanggalTutupDaftar',
+          'tanggalPelantikan',
+          'skNomorPrefix',
+          'catatan',
+          'status',
+          'registrationClosed',
+          'dataFinalized',
+          'ownerUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.batchCode is string && data.batchCode.size() >= 4 && data.batchCode.size() <= 24 && data.batchCode.matches('^\\d{4}-B[12]$') &&
+        data.tahun is number && data.tahun >= 2015 && data.tahun <= 2100 &&
+        data.batchNumber in [1, 2] &&
+        data.namaBatch is string && data.namaBatch.size() >= 3 && data.namaBatch.size() <= 100 &&
+        isValidDateStr(data.tanggalMulaiDaftar) &&
+        isValidDateStr(data.tanggalTutupDaftar) &&
+        isValidDateStr(data.tanggalPelantikan) &&
+        isOptString(data, 'skNomorPrefix', 80) &&
+        isOptString(data, 'catatan', 300) &&
+        data.status in ['draft', 'aktif', 'ditutup', 'arsip'] &&
+        data.registrationClosed is bool &&
+        data.dataFinalized is bool &&
+        isValidId(data.ownerUid) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDuplicateReport(data) {
+      return data.keys().hasAll([
+        'id',
+        'primaryMasterId',
+        'candidateMasterId',
+        'matchScore',
+        'matchReasons',
+        'status',
+        'ownerUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'primaryMasterId',
+          'candidateMasterId',
+          'matchScore',
+          'matchReasons',
+          'status',
+          'resolutionNote',
+          'resolvedByName',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.primaryMasterId) &&
+        isValidId(data.candidateMasterId) &&
+        data.primaryMasterId != data.candidateMasterId &&
+        data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100 &&
+        data.matchReasons is list && data.matchReasons.size() >= 1 && data.matchReasons.size() <= 10 &&
+        data.matchReasons[0] is string && data.matchReasons[0].size() <= 120 &&
+        data.status in ['menunggu_verifikasi', 'digabung', 'individu_berbeda', 'diabaikan'] &&
+        isOptString(data, 'resolutionNote', 300) &&
+        isOptString(data, 'resolvedByName', 120) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+        'id',
+        'action',
+        'entityType',
+        'entityId',
+        'actorUid',
+        'actorName',
+        'actorRole',
+        'summary',
+        'createdAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'action',
+          'entityType',
+          'entityId',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'summary',
+          'periodYear',
+          'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 64 &&
+        data.entityType in ['garudaMaster', 'garudaParticipation', 'duplicateReport', 'periode', 'export', 'system'] &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.actorRole is string && data.actorRole.size() >= 2 && data.actorRole.size() <= 40 &&
+        data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 400 &&
+        isOptNumber(data, 'periodYear', 2000, 2100) &&
+        data.createdAt is timestamp;
+    }
+
+    // === Collection Rules ===
+
+    // 1. User RBAC Profiles (non-PII)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() || (
+            request.auth.uid == uid &&
+            incoming().role == 'gudep' &&
+            incoming().status == 'menunggu'
+          )
+        );
+      allow update: if isValidId(uid) && isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() || (
+            request.auth.uid == uid &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'kwarran', 'gudepNomor', 'namaPangkalan', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+
+      // 1b. Isolated PII subcollection
+      match /private/info {
+        allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+        allow list: if false;
+        allow create, update: if isValidId(uid) && isVerified() &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == uid &&
+          incoming().updatedAt == request.time &&
+          (request.auth.uid == uid || isAdmin());
+        allow delete: if isValidId(uid) && isAdmin();
+      }
+    }
+
+    // 2. Trusted Admins Directory
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(uid) && isBootstrappedAdmin();
+    }
+
+    // 2b. Selection Batches (Batch 1 & Batch 2 per year, Super Admin / Admin managed)
+    match /selectionBatches/{batchId} {
+      allow get: if isValidId(batchId) && isVerified() && (isAdmin() || isStaffReviewer());
+      allow list: if isVerified() && (isAdmin() || isStaffReviewer());
+      allow create: if isValidId(batchId) && isAdmin() &&
+        isValidSelectionBatch(incoming()) &&
+        incoming().id == batchId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(batchId) && isAdmin() &&
+        isValidSelectionBatch(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().batchCode == existing().batchCode &&
+        incoming().tahun == existing().tahun &&
+        incoming().batchNumber == existing().batchNumber &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status != 'arsip' &&
+        incoming().updatedAt == request.time;
+      // Only allow removing empty draft batches (not active or archived)
+      allow delete: if isValidId(batchId) && isAdmin() && existing().status == 'draft';
+    }
+
+    // 3. Database Induk — Permanent Individual Profiles
+    match /garudaMaster/{masterId} {
+      allow get: if isValidId(masterId) && isVerified() && (
+        isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(masterId) && isVerified() &&
+        isValidGarudaMaster(incoming()) &&
+        incoming().id == masterId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().verificationStatus == 'perlu_verifikasi'
+        );
+      allow update: if isValidId(masterId) && isVerified() &&
+        isValidGarudaMaster(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().idInduk == existing().idInduk &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid &&
+            existing().verificationStatus != 'duplikat_digabung' &&
+            incoming().verificationStatus == existing().verificationStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap',
+              'namaNormalized',
+              'tempatLahir',
+              'tanggalLahir',
+              'ntaKta',
+              'kwarranAsal',
+              'gudepAsalNomor',
+              'namaPangkalanAsal',
+              'updatedAt'
+            ])
+          )
+        );
+      // Permanent database: never allow deleting master profiles except bootstrapped admin maintenance
+      allow delete: if isValidId(masterId) && isBootstrappedAdmin();
+    }
+
+    // 4. Period Participation Records (linked strictly to one existing garudaMaster)
+    match /garudaParticipation/{participationId} {
+      allow get: if isValidId(participationId) && isVerified() && (
+        isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(participationId) && isVerified() &&
+        isValidGarudaParticipation(incoming()) &&
+        incoming().id == participationId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/garudaMaster/$(incoming().masterId)) &&
+        (isAdmin() || incoming().isArchivedPeriod == false);
+      allow update: if isValidId(participationId) && isVerified() &&
+        isValidGarudaParticipation(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().tahunSeleksi == existing().tahunSeleksi &&
+        incoming().noRegistrasi == existing().noRegistrasi &&
+        incoming().updatedAt == request.time &&
+        (
+          // Admin Kwarcab / Super Admin may re-link masterId during verified duplicate merge or update statuses
+          isAdmin() || (
+            existing().isArchivedPeriod == false &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().masterId == existing().masterId &&
+            incoming().idInduk == existing().idInduk &&
+            incoming().isArchivedPeriod == false &&
+            existing().status != 'dilantik' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'golongan',
+              'kwarran',
+              'gudepNomor',
+              'namaPangkalan',
+              'namaPembina',
+              'gelarKaryaJudul',
+              'updatedAt'
+            ])
+          )
+        );
+      // Historical participations are permanent; deletion forbidden except bootstrapped admin
+      allow delete: if isValidId(participationId) && isBootstrappedAdmin();
+    }
+
+    // 5. Duplicate Detection & Manual Verification Reports
+    match /duplicateReports/{reportId} {
+      allow get: if isValidId(reportId) && isVerified() && (
+        isAdmin() || existing().ownerUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        isAdmin() || resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(reportId) && isVerified() &&
+        isValidDuplicateReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().status == 'menunggu_verifikasi' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/garudaMaster/$(incoming().primaryMasterId)) &&
+        exists(/databases/$(database)/documents/garudaMaster/$(incoming().candidateMasterId));
+      allow update: if isValidId(reportId) && isAdmin() &&
+        isValidDuplicateReport(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().primaryMasterId == existing().primaryMasterId &&
+        incoming().candidateMasterId == existing().candidateMasterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'resolutionNote',
+          'resolvedByName',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(reportId) && isBootstrappedAdmin();
+    }
+
+    // 6. Immutable Append-Only Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isVerified() &&
+        isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,2396 @@
+import { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  BookOpen,
+  CalendarDays,
+  Database,
+  GitBranch,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+  MapPin,
+  Menu,
+  Printer,
+  RotateCcw,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { AccountsView } from './components/AccountsView';
+import { AppSettingsView } from './components/AppSettingsView';
+import { AssessmentDrawer } from './components/AssessmentDrawer';
+import { BatchDatabaseView } from './components/BatchDatabaseView';
+import { DashboardView } from './components/DashboardView';
+import { DocumentsView, type DocType } from './components/DocumentsView';
+import { KwarranRecapView } from './components/KwarranRecapView';
+import { LoginView } from './components/LoginView';
+import { MasterDatabaseView } from './components/MasterDatabaseView';
+import { ParticipantsView } from './components/ParticipantsView';
+import { RegisterModal } from './components/RegisterModal';
+import { ScenarioView } from './components/ScenarioView';
+import { SopView } from './components/SopView';
+import { TimelineView } from './components/TimelineView';
+import {
+  INITIAL_SELECTION_BATCHES,
+  makeDefaultYearBatches,
+} from './data/batchSeed';
+import {
+  createMasterFromParticipant,
+  detectPotentialDuplicates,
+  filterMasterDatabaseForUser,
+  generateNextIdInduk,
+  INITIAL_AUDIT_LOGS,
+  INITIAL_DUPLICATE_REPORTS,
+  INITIAL_GARUDA_MASTERS,
+  INITIAL_GARUDA_PARTICIPATIONS,
+  normalizePersonName,
+  participantToParticipation,
+} from './data/masterDatabaseSeed';
+import {
+  canRoleScoreInterviewGolongan,
+  DEFAULT_APP_SETTINGS,
+  distributeAdminAssessorsRandomly,
+  filterParticipantsForUser,
+  ROLE_MAP,
+  type AdminDistributionSummary,
+} from './data/roleConfig';
+import { INITIAL_ACCOUNTS } from './data/seedAccounts';
+import { INITIAL_PARTICIPANTS } from './data/seedData';
+import { INITIAL_SCHEDULE_STAGES } from './data/sopData';
+import type { ParsedInterviewRow } from './lib/interviewExcel';
+import {
+  auth,
+  deleteDraftBatchFromFirestore,
+  pushAuditLogToFirestore,
+  pushBatchToFirestore,
+  pushDuplicateReportToFirestore,
+  pushMasterToFirestore,
+  pushParticipationToFirestore,
+  subscribeToRealtimeFirestore,
+} from './lib/firebase';
+import {
+  broadcastSliceUpdate,
+  subscribeRealtimeSync,
+  type SyncSliceKey,
+} from './lib/realtimeSync';
+import type {
+  AccountStatus,
+  AppSettings,
+  AuditEntityType,
+  AuditLogEntry,
+  CustomInterviewTemplate,
+  CustomInterviewTemplatesMap,
+  DuplicateReport,
+  GarudaMaster,
+  GarudaParticipation,
+  Gender,
+  Golongan,
+  NavTab,
+  Participant,
+  ParticipantStatus,
+  RegistrationLockState,
+  ScheduleStage,
+  SelectionBatch,
+  UserAccount,
+  UserRole,
+} from './types';
+
+const STORAGE_KEY_PARTICIPANTS = 'sigaruda_bjn_participants_v4';
+const STORAGE_KEY_STAGES = 'sigaruda_bjn_stages_v2';
+const STORAGE_KEY_ACCOUNTS = 'sigaruda_bjn_accounts_v5';
+const STORAGE_KEY_LOCK = 'sigaruda_bjn_reg_lock_v1';
+const STORAGE_KEY_MASTERS = 'sigaruda_bjn_masters_v1';
+const STORAGE_KEY_PARTICIPATIONS = 'sigaruda_bjn_participations_v1';
+const STORAGE_KEY_DUPLICATES = 'sigaruda_bjn_duplicates_v1';
+const STORAGE_KEY_AUDIT = 'sigaruda_bjn_audit_v1';
+const STORAGE_KEY_BATCHES = 'sigaruda_bjn_batches_v1';
+const STORAGE_KEY_INTERVIEW_TEMPLATES = 'sigaruda_bjn_interview_templates_v1';
+const STORAGE_KEY_APP_SETTINGS = 'sigaruda_bjn_app_settings_v1';
+const DEFAULT_LOCK: RegistrationLockState = {
+  registrationClosed: false,
+  dataFinalized: false,
+};
+
+const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
+  { id: 'beranda', label: 'Beranda', icon: LayoutDashboard },
+  { id: 'skenario', label: 'Sekenario', icon: GitBranch },
+  { id: 'akun', label: 'Kelola Akun', icon: ShieldCheck },
+  { id: 'batch', label: 'Database Batch', icon: Layers },
+  { id: 'jadwal', label: 'Tahapan', icon: CalendarDays },
+  { id: 'sop', label: 'SOP', icon: BookOpen },
+  { id: 'peserta', label: 'Data Peserta', icon: Users },
+  { id: 'database', label: 'Database Induk', icon: Database },
+  { id: 'rekap', label: 'Rekap & Wawancara', icon: MapPin },
+  { id: 'dokumen', label: 'Pusat Cetak', icon: Printer },
+  { id: 'pengaturan', label: 'Pengaturan Aplikasi', icon: Settings },
+];
+
+export default function App() {
+  const [accounts, setAccounts] = useState<UserAccount[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_ACCOUNTS);
+      if (!saved) return INITIAL_ACCOUNTS;
+      const parsed = JSON.parse(saved) as UserAccount[];
+      return parsed.filter((a) => String(a.role) !== 'pembina_gudep');
+    } catch {
+      return INITIAL_ACCOUNTS;
+    }
+  });
+
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const currentUser = currentUserId
+    ? accounts.find((a) => a.id === currentUserId) || null
+    : null;
+  const role: UserRole = currentUser ? currentUser.role : 'super_admin';
+
+  const [activeTab, setActiveTab] = useState<NavTab>('beranda');
+  const [activeKwarran, setActiveKwarran] = useState<string>('Sukosewu');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [participants, setParticipants] = useState<Participant[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_PARTICIPANTS);
+      if (!saved) return INITIAL_PARTICIPANTS;
+      const parsed = JSON.parse(saved) as Participant[];
+      return parsed.map((p) => ({
+        ...p,
+        batchId: p.batchId || 'batch-2026-1',
+        batchCode: p.batchCode || '2026-B1',
+        batchNumber: p.batchNumber || 1,
+      }));
+    } catch {
+      return INITIAL_PARTICIPANTS;
+    }
+  });
+
+  const [stages, setStages] = useState<ScheduleStage[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_STAGES);
+      return saved ? (JSON.parse(saved) as ScheduleStage[]) : INITIAL_SCHEDULE_STAGES;
+    } catch {
+      return INITIAL_SCHEDULE_STAGES;
+    }
+  });
+
+  const [registrationLock, setRegistrationLock] = useState<RegistrationLockState>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_LOCK);
+      return saved ? (JSON.parse(saved) as RegistrationLockState) : DEFAULT_LOCK;
+    } catch {
+      return DEFAULT_LOCK;
+    }
+  });
+
+  const [garudaMasters, setGarudaMasters] = useState<GarudaMaster[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_MASTERS);
+      return saved ? (JSON.parse(saved) as GarudaMaster[]) : INITIAL_GARUDA_MASTERS;
+    } catch {
+      return INITIAL_GARUDA_MASTERS;
+    }
+  });
+
+  const [garudaParticipations, setGarudaParticipations] = useState<GarudaParticipation[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_PARTICIPATIONS);
+      return saved
+        ? (JSON.parse(saved) as GarudaParticipation[])
+        : INITIAL_GARUDA_PARTICIPATIONS;
+    } catch {
+      return INITIAL_GARUDA_PARTICIPATIONS;
+    }
+  });
+
+  const [duplicateReports, setDuplicateReports] = useState<DuplicateReport[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_DUPLICATES);
+      return saved ? (JSON.parse(saved) as DuplicateReport[]) : INITIAL_DUPLICATE_REPORTS;
+    } catch {
+      return INITIAL_DUPLICATE_REPORTS;
+    }
+  });
+
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_AUDIT);
+      return saved ? (JSON.parse(saved) as AuditLogEntry[]) : INITIAL_AUDIT_LOGS;
+    } catch {
+      return INITIAL_AUDIT_LOGS;
+    }
+  });
+
+  const [batches, setBatches] = useState<SelectionBatch[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_BATCHES);
+      return saved ? (JSON.parse(saved) as SelectionBatch[]) : INITIAL_SELECTION_BATCHES;
+    } catch {
+      return INITIAL_SELECTION_BATCHES;
+    }
+  });
+
+  const [interviewTemplates, setInterviewTemplates] = useState<CustomInterviewTemplatesMap>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_INTERVIEW_TEMPLATES);
+      return saved ? (JSON.parse(saved) as CustomInterviewTemplatesMap) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_APP_SETTINGS);
+      if (!saved) return DEFAULT_APP_SETTINGS;
+      const parsed = JSON.parse(saved) as Partial<AppSettings>;
+      return { ...DEFAULT_APP_SETTINGS, ...parsed };
+    } catch {
+      return DEFAULT_APP_SETTINGS;
+    }
+  });
+
+  const [loginPageMode, setLoginPageMode] = useState<'login' | 'register_gudep'>('login');
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [selectedParticipant, setSelectedParticipant] = useState<Participant | null>(null);
+  const [printTarget, setPrintTarget] = useState<{ id: string; docType: DocType } | null>(null);
+  const [clearSampleModalOpen, setClearSampleModalOpen] = useState(false);
+  const [databaseBatchFilter, setDatabaseBatchFilter] = useState<string>('semua');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const activeBatch = batches.find((b) => b.status === 'aktif') || null;
+  const pelantikanDate =
+    activeBatch?.tanggalPelantikan ||
+    stages.find((s) => s.number === 14)?.startDate ||
+    '2026-04-18';
+
+  // === Real-Time Sync Loop-Prevention Refs ===
+  const lastJsonRef = useRef<Partial<Record<SyncSliceKey, string>>>({});
+  const skipFirestorePushRef = useRef<Set<SyncSliceKey>>(new Set());
+  const skipBroadcastRef = useRef<Set<SyncSliceKey>>(new Set());
+  const prevDocsForFirestoreRef = useRef<{
+    batches: Map<string, string>;
+    garudaMasters: Map<string, string>;
+    garudaParticipations: Map<string, string>;
+    duplicateReports: Map<string, string>;
+    auditLogs: Set<string>;
+  }>({
+    batches: new Map(),
+    garudaMasters: new Map(),
+    garudaParticipations: new Map(),
+    duplicateReports: new Map(),
+    auditLogs: new Set(),
+  });
+  const isMountedRef = useRef(false);
+  const lastRemoteToastAtRef = useRef(0);
+  const activeBatchIdRef = useRef<string | null>(activeBatch?.id ?? null);
+  activeBatchIdRef.current = activeBatch?.id ?? null;
+
+  function notifyRemoteUpdate(message: string) {
+    const now = Date.now();
+    if (now - lastRemoteToastAtRef.current < 2200) return;
+    lastRemoteToastAtRef.current = now;
+    setToast(message);
+  }
+
+  function mergeByIdLww<T extends { id: string; updatedAt?: string }>(
+    localItems: T[],
+    remoteItems: T[]
+  ): T[] {
+    const map = new Map<string, T>();
+    for (const item of localItems) map.set(item.id, item);
+    for (const r of remoteItems) {
+      const existing = map.get(r.id);
+      if (!existing) {
+        map.set(r.id, r);
+      } else {
+        const localTs = existing.updatedAt || '';
+        const remoteTs = r.updatedAt || '';
+        if (!localTs || remoteTs >= localTs) {
+          map.set(r.id, r);
+        }
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  // Subscribe to cross-tab / cross-account BroadcastChannel & storage events
+  useEffect(() => {
+    const unsubscribe = subscribeRealtimeSync((envelope) => {
+      const { slice, payload } = envelope;
+      const serialized = JSON.stringify(payload);
+      if (lastJsonRef.current[slice] === serialized) return;
+      lastJsonRef.current[slice] = serialized;
+      skipBroadcastRef.current.add(slice);
+      skipFirestorePushRef.current.add(slice);
+
+      switch (slice) {
+        case 'accounts': {
+          const next = (payload as UserAccount[]).filter(
+            (a) => String(a.role) !== 'pembina_gudep'
+          );
+          setAccounts(next);
+          notifyRemoteUpdate('Data akun diperbarui secara realtime.');
+          break;
+        }
+        case 'participants': {
+          const next = payload as Participant[];
+          setParticipants(next);
+          setSelectedParticipant((prev) =>
+            prev ? next.find((p) => p.id === prev.id) || null : null
+          );
+          notifyRemoteUpdate('Data peserta diperbarui secara realtime.');
+          break;
+        }
+        case 'batches': {
+          const next = payload as SelectionBatch[];
+          const nextActiveId = next.find((b) => b.status === 'aktif')?.id ?? null;
+          if (nextActiveId !== activeBatchIdRef.current) {
+            setSelectedParticipant(null);
+            notifyRemoteUpdate('Batch aktif diperbarui secara realtime.');
+          } else {
+            notifyRemoteUpdate('Data database batch diperbarui secara realtime.');
+          }
+          setBatches(next);
+          break;
+        }
+        case 'stages':
+          setStages(payload as ScheduleStage[]);
+          notifyRemoteUpdate('Jadwal tahapan diperbarui secara realtime.');
+          break;
+        case 'registrationLock':
+          setRegistrationLock(payload as RegistrationLockState);
+          notifyRemoteUpdate('Status pendaftaran diperbarui secara realtime.');
+          break;
+        case 'garudaMasters':
+          setGarudaMasters(payload as GarudaMaster[]);
+          notifyRemoteUpdate('Database Induk diperbarui secara realtime.');
+          break;
+        case 'garudaParticipations':
+          setGarudaParticipations(payload as GarudaParticipation[]);
+          notifyRemoteUpdate('Riwayat partisipasi diperbarui secara realtime.');
+          break;
+        case 'duplicateReports':
+          setDuplicateReports(payload as DuplicateReport[]);
+          break;
+        case 'auditLogs':
+          setAuditLogs(payload as AuditLogEntry[]);
+          break;
+        case 'interviewTemplates':
+          setInterviewTemplates(payload as CustomInterviewTemplatesMap);
+          notifyRemoteUpdate('Template form wawancara Excel diperbarui secara realtime.');
+          break;
+        case 'appSettings':
+          setAppSettings({ ...DEFAULT_APP_SETTINGS, ...(payload as Partial<AppSettings>) });
+          notifyRemoteUpdate('Pengaturan identitas & logo aplikasi diperbarui.');
+          break;
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Subscribe to Cloud Firestore real-time onSnapshot listeners when signed in with Google
+  useEffect(() => {
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser || !fbUser.emailVerified) return;
+
+      unsubFirestore = subscribeToRealtimeFirestore({
+        onBatchesSnapshot: (remote, hasPendingWrites) => {
+          if (hasPendingWrites) return;
+          setBatches((prev) => {
+            const prevJson = JSON.stringify(prev);
+            const merged = mergeByIdLww(prev, remote).sort(
+              (a, b) => b.tahun - a.tahun || a.batchNumber - b.batchNumber
+            );
+            for (const b of remote) {
+              prevDocsForFirestoreRef.current.batches.set(b.id, JSON.stringify(b));
+            }
+            if (JSON.stringify(merged) === prevJson) return prev;
+            skipFirestorePushRef.current.add('batches');
+            const nextActiveId = merged.find((b) => b.status === 'aktif')?.id ?? null;
+            if (nextActiveId !== activeBatchIdRef.current) {
+              setSelectedParticipant(null);
+            }
+            notifyRemoteUpdate('Data database batch disinkronkan dari Cloud Firestore.');
+            return merged;
+          });
+        },
+        onMastersSnapshot: (remote, hasPendingWrites) => {
+          if (hasPendingWrites) return;
+          setGarudaMasters((prev) => {
+            const prevJson = JSON.stringify(prev);
+            const merged = mergeByIdLww(prev, remote);
+            for (const m of remote) {
+              prevDocsForFirestoreRef.current.garudaMasters.set(m.id, JSON.stringify(m));
+            }
+            if (JSON.stringify(merged) === prevJson) return prev;
+            skipFirestorePushRef.current.add('garudaMasters');
+            notifyRemoteUpdate('Database Induk disinkronkan dari Cloud Firestore.');
+            return merged;
+          });
+        },
+        onParticipationsSnapshot: (remote, hasPendingWrites) => {
+          if (hasPendingWrites) return;
+          setGarudaParticipations((prev) => {
+            const prevJson = JSON.stringify(prev);
+            const merged = mergeByIdLww(prev, remote);
+            for (const p of remote) {
+              prevDocsForFirestoreRef.current.garudaParticipations.set(p.id, JSON.stringify(p));
+            }
+            if (JSON.stringify(merged) === prevJson) return prev;
+            skipFirestorePushRef.current.add('garudaParticipations');
+            notifyRemoteUpdate('Riwayat partisipasi disinkronkan dari Cloud Firestore.');
+            return merged;
+          });
+        },
+        onDuplicateReportsSnapshot: (remote, hasPendingWrites) => {
+          if (hasPendingWrites) return;
+          setDuplicateReports((prev) => {
+            const prevJson = JSON.stringify(prev);
+            const merged = mergeByIdLww(prev, remote);
+            for (const r of remote) {
+              prevDocsForFirestoreRef.current.duplicateReports.set(r.id, JSON.stringify(r));
+            }
+            if (JSON.stringify(merged) === prevJson) return prev;
+            skipFirestorePushRef.current.add('duplicateReports');
+            return merged;
+          });
+        },
+        onAuditLogsSnapshot: (remote, hasPendingWrites) => {
+          if (hasPendingWrites) return;
+          setAuditLogs((prev) => {
+            const prevJson = JSON.stringify(prev);
+            const map = new Map<string, AuditLogEntry>();
+            for (const item of prev) map.set(item.id, item);
+            for (const item of remote) {
+              map.set(item.id, item);
+              prevDocsForFirestoreRef.current.auditLogs.add(item.id);
+            }
+            const merged = Array.from(map.values())
+              .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+              .slice(0, 300);
+            if (JSON.stringify(merged) === prevJson) return prev;
+            skipFirestorePushRef.current.add('auditLogs');
+            return merged;
+          });
+        },
+        onError: (err) => {
+          console.warn('Firestore realtime listener warning:', err.message);
+        },
+      });
+    });
+
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
+  }, []);
+
+  function persistAndBroadcast<T>(storageKey: string, slice: SyncSliceKey, value: T) {
+    const serialized = JSON.stringify(value);
+    try {
+      localStorage.setItem(storageKey, serialized);
+    } catch {
+      // ignore storage errors
+    }
+    if (!isMountedRef.current) {
+      lastJsonRef.current[slice] = serialized;
+      return;
+    }
+    const skipBc = skipBroadcastRef.current.delete(slice);
+    if (!skipBc && lastJsonRef.current[slice] !== serialized) {
+      broadcastSliceUpdate(slice, value);
+    }
+    lastJsonRef.current[slice] = serialized;
+  }
+
+  // Mark mounted & snapshot baseline refs after initial render
+  useEffect(() => {
+    lastJsonRef.current = {
+      accounts: JSON.stringify(accounts),
+      participants: JSON.stringify(participants),
+      batches: JSON.stringify(batches),
+      stages: JSON.stringify(stages),
+      registrationLock: JSON.stringify(registrationLock),
+      garudaMasters: JSON.stringify(garudaMasters),
+      garudaParticipations: JSON.stringify(garudaParticipations),
+      duplicateReports: JSON.stringify(duplicateReports),
+      auditLogs: JSON.stringify(auditLogs),
+      interviewTemplates: JSON.stringify(interviewTemplates),
+      appSettings: JSON.stringify(appSettings),
+    };
+    prevDocsForFirestoreRef.current = {
+      batches: new Map(batches.map((b) => [b.id, JSON.stringify(b)])),
+      garudaMasters: new Map(garudaMasters.map((m) => [m.id, JSON.stringify(m)])),
+      garudaParticipations: new Map(garudaParticipations.map((p) => [p.id, JSON.stringify(p)])),
+      duplicateReports: new Map(duplicateReports.map((r) => [r.id, JSON.stringify(r)])),
+      auditLogs: new Set(auditLogs.map((l) => l.id)),
+    };
+    isMountedRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_ACCOUNTS, 'accounts', accounts);
+  }, [accounts]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_INTERVIEW_TEMPLATES, 'interviewTemplates', interviewTemplates);
+  }, [interviewTemplates]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_APP_SETTINGS, 'appSettings', appSettings);
+    document.title = `${appSettings.appName} — ${appSettings.organizationName}`;
+  }, [appSettings]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_PARTICIPANTS, 'participants', participants);
+  }, [participants]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_STAGES, 'stages', stages);
+  }, [stages]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_LOCK, 'registrationLock', registrationLock);
+  }, [registrationLock]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_MASTERS, 'garudaMasters', garudaMasters);
+    if (!isMountedRef.current) return;
+    const nextMap = new Map<string, string>(garudaMasters.map((m) => [m.id, JSON.stringify(m)]));
+    if (skipFirestorePushRef.current.delete('garudaMasters')) {
+      prevDocsForFirestoreRef.current.garudaMasters = nextMap;
+      return;
+    }
+    if (!auth.currentUser?.emailVerified) return;
+    const prevMap = prevDocsForFirestoreRef.current.garudaMasters;
+    for (const m of garudaMasters) {
+      if (prevMap.get(m.id) !== nextMap.get(m.id)) void pushMasterToFirestore(m);
+    }
+    prevDocsForFirestoreRef.current.garudaMasters = nextMap;
+  }, [garudaMasters]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_PARTICIPATIONS, 'garudaParticipations', garudaParticipations);
+    if (!isMountedRef.current) return;
+    const nextMap = new Map<string, string>(
+      garudaParticipations.map((p) => [p.id, JSON.stringify(p)])
+    );
+    if (skipFirestorePushRef.current.delete('garudaParticipations')) {
+      prevDocsForFirestoreRef.current.garudaParticipations = nextMap;
+      return;
+    }
+    if (!auth.currentUser?.emailVerified) return;
+    const prevMap = prevDocsForFirestoreRef.current.garudaParticipations;
+    for (const p of garudaParticipations) {
+      if (prevMap.get(p.id) !== nextMap.get(p.id)) void pushParticipationToFirestore(p);
+    }
+    prevDocsForFirestoreRef.current.garudaParticipations = nextMap;
+  }, [garudaParticipations]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_DUPLICATES, 'duplicateReports', duplicateReports);
+    if (!isMountedRef.current) return;
+    const nextMap = new Map<string, string>(duplicateReports.map((r) => [r.id, JSON.stringify(r)]));
+    if (skipFirestorePushRef.current.delete('duplicateReports')) {
+      prevDocsForFirestoreRef.current.duplicateReports = nextMap;
+      return;
+    }
+    if (!auth.currentUser?.emailVerified) return;
+    const prevMap = prevDocsForFirestoreRef.current.duplicateReports;
+    for (const r of duplicateReports) {
+      if (prevMap.get(r.id) !== nextMap.get(r.id)) void pushDuplicateReportToFirestore(r);
+    }
+    prevDocsForFirestoreRef.current.duplicateReports = nextMap;
+  }, [duplicateReports]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_AUDIT, 'auditLogs', auditLogs);
+    if (!isMountedRef.current) return;
+    const nextSet = new Set<string>(auditLogs.map((l) => l.id));
+    if (skipFirestorePushRef.current.delete('auditLogs')) {
+      prevDocsForFirestoreRef.current.auditLogs = nextSet;
+      return;
+    }
+    if (!auth.currentUser?.emailVerified) return;
+    const prevSet = prevDocsForFirestoreRef.current.auditLogs;
+    for (const l of auditLogs) {
+      if (!prevSet.has(l.id)) void pushAuditLogToFirestore(l);
+    }
+    prevDocsForFirestoreRef.current.auditLogs = nextSet;
+  }, [auditLogs]);
+
+  useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_BATCHES, 'batches', batches);
+    if (!isMountedRef.current) return;
+    const nextMap = new Map<string, string>(batches.map((b) => [b.id, JSON.stringify(b)]));
+    if (skipFirestorePushRef.current.delete('batches')) {
+      prevDocsForFirestoreRef.current.batches = nextMap;
+      return;
+    }
+    if (!auth.currentUser?.emailVerified) return;
+    const prevMap = prevDocsForFirestoreRef.current.batches;
+    for (const b of batches) {
+      if (prevMap.get(b.id) !== nextMap.get(b.id)) void pushBatchToFirestore(b);
+    }
+    for (const oldId of prevMap.keys()) {
+      if (!nextMap.has(oldId)) void deleteDraftBatchFromFirestore(oldId);
+    }
+    prevDocsForFirestoreRef.current.batches = nextMap;
+  }, [batches]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3600);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const roleDef = ROLE_MAP[role];
+  const visibleNav = NAV_ITEMS.filter((item) => roleDef.allowedTabs.includes(item.id));
+  const pendingGudepCount = accounts.filter(
+    (a) => a.role === 'gudep' && a.status === 'menunggu'
+  ).length;
+  const pendingDuplicateCount = duplicateReports.filter(
+    (r) => r.status === 'menunggu_verifikasi'
+  ).length;
+  const isUnapprovedGudep =
+    currentUser !== null && currentUser.role === 'gudep' && currentUser.status !== 'disetujui';
+  const activeBatchId = activeBatch?.id ?? null;
+  const activeBatchParticipants = activeBatchId
+    ? participants.filter((p) => p.batchId === activeBatchId)
+    : [];
+  const isAdminRole = role === 'super_admin' || role === 'admin_kwarcab';
+  const visibleBatches = isAdminRole ? batches : activeBatch ? [activeBatch] : [];
+  const scopedParticipants = currentUser
+    ? filterParticipantsForUser(participants, currentUser, activeBatchId)
+    : [];
+  const scopedMasterDb = currentUser
+    ? filterMasterDatabaseForUser(garudaMasters, garudaParticipations, currentUser, activeBatchId)
+    : { masters: [], participations: [] };
+  const effectiveKwarran = currentUser?.kwarran || activeKwarran;
+  const batchSuffix = activeBatch ? ` · ${activeBatch.namaBatch}` : ' · Belum ada batch aktif';
+  const scopeText = !currentUser
+    ? ''
+    : currentUser.role === 'gudep'
+      ? `Gudep ${currentUser.namaPangkalan || ''}${currentUser.gudepNomor ? ` (${currentUser.gudepNomor})` : ''} · Kwarran ${effectiveKwarran}${batchSuffix}`
+      : currentUser.role === 'kwarran'
+        ? `Kwarran ${effectiveKwarran}${batchSuffix}`
+        : currentUser.role === 'pelatih_pusdik'
+          ? `Penugasan Penilai Admin (${scopedParticipants.length} peserta)${batchSuffix}`
+          : 'Seluruh Kwartir Ranting Bojonegoro';
+
+  function handleLogout() {
+    setCurrentUserId(null);
+    setSelectedParticipant(null);
+    setRegisterOpen(false);
+    setMobileMenuOpen(false);
+    setDatabaseBatchFilter('semua');
+    setLoginPageMode('login');
+    setToast('Anda telah keluar dari akun.');
+  }
+
+  function handleLoginSuccess(account: UserAccount) {
+    setCurrentUserId(account.id);
+    setDatabaseBatchFilter('semua');
+    if (account.kwarran) {
+      setActiveKwarran(account.kwarran);
+    }
+    if (!ROLE_MAP[account.role].allowedTabs.includes(activeTab)) {
+      setActiveTab('beranda');
+    }
+    setToast(
+      account.role === 'gudep' && account.status !== 'disetujui'
+        ? `Login berhasil. Akun Gudep Anda berstatus ${
+            account.status === 'menunggu' ? 'Menunggu Persetujuan Admin Kwarcab' : 'Ditolak'
+          }.`
+        : `Selamat datang, ${account.nama}.`
+    );
+  }
+
+  function handleRegisterGudep(account: UserAccount) {
+    setAccounts((prev) => [account, ...prev]);
+    setToast(
+      `Akun Gudep ${account.namaPangkalan} berhasil dibuat. Simpan bukti pendaftaran Anda.`
+    );
+  }
+
+  function handleCreateNonGudepAccount(account: UserAccount) {
+    setAccounts((prev) => [account, ...prev]);
+    setToast(`Akun ${ROLE_MAP[account.role].name} atas nama ${account.nama} berhasil dibuat.`);
+  }
+
+  function handleUpdateAccountStatus(
+    accountId: string,
+    status: AccountStatus,
+    rejectionNote?: string
+  ) {
+    setAccounts((prev) =>
+      prev.map((a) =>
+        a.id === accountId
+          ? {
+              ...a,
+              status,
+              approvedBy: currentUser?.nama || 'Admin Kwarcab',
+              approvedAt: new Date().toISOString().slice(0, 10),
+              rejectionNote: status === 'ditolak' ? rejectionNote : undefined,
+            }
+          : a
+      )
+    );
+    const target = accounts.find((a) => a.id === accountId);
+    setToast(
+      status === 'disetujui'
+        ? `Akun Gudep ${target?.namaPangkalan || ''} disetujui dan kini dapat mendaftarkan peserta.`
+        : `Akun Gudep ${target?.namaPangkalan || ''} ditolak / dinonaktifkan.`
+    );
+  }
+
+  function handleUpdateTrainerGolongan(accountId: string, golongan: Golongan) {
+    const target = accounts.find((a) => a.id === accountId);
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === accountId ? { ...a, golonganPenilai: golongan } : a))
+    );
+    // Lepaskan penugasan peserta lama yang golongannya berbeda agar 1 pelatih tetap 1 golongan
+    setParticipants((prev) =>
+      prev.map((p) =>
+        p.assignedAdminAssessorId === accountId && p.golongan !== golongan
+          ? { ...p, assignedAdminAssessorId: undefined }
+          : p
+      )
+    );
+    setSelectedParticipant((prev) =>
+      prev && prev.assignedAdminAssessorId === accountId && prev.golongan !== golongan
+        ? { ...prev, assignedAdminAssessorId: undefined }
+        : prev
+    );
+    setToast(
+      `Golongan penilaian ${target?.nama || 'Pelatih Pusdik'} ditetapkan ke ${golongan}. Penugasan lintas golongan otomatis dilepas.`
+    );
+  }
+
+  function handleNavigate(tab: NavTab) {
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleOpenRegister() {
+    if (!activeBatch) {
+      setToast(
+        role === 'super_admin'
+          ? 'Belum ada batch seleksi aktif. Buka menu Database Batch untuk membuat atau mengaktifkan batch.'
+          : 'Pendaftaran belum dibuka karena belum ada batch seleksi aktif dari Super Admin.'
+      );
+      return;
+    }
+    if (registrationLock.registrationClosed) {
+      setToast('Pendaftaran peserta telah ditutup oleh Admin Kwarcab.');
+      return;
+    }
+    if (isUnapprovedGudep && currentUser) {
+      setToast(
+        currentUser.status === 'menunggu'
+          ? 'Akun Gudep masih menunggu persetujuan Admin Kwarcab sebelum dapat mendaftarkan peserta.'
+          : 'Akun Gudep ditolak. Hubungi Admin Kwarcab untuk informasi lebih lanjut.'
+      );
+      return;
+    }
+    setRegisterOpen(true);
+  }
+
+  function handleToggleRegistrationClosed() {
+    const nextClosed = !registrationLock.registrationClosed;
+    setRegistrationLock({
+      registrationClosed: nextClosed,
+      dataFinalized: nextClosed ? registrationLock.dataFinalized : false,
+      closedAt: nextClosed ? new Date().toISOString().slice(0, 10) : undefined,
+      finalizedAt: nextClosed ? registrationLock.finalizedAt : undefined,
+      finalizedBy: nextClosed ? registrationLock.finalizedBy : undefined,
+    });
+    if (activeBatch) {
+      setBatches((prev) =>
+        prev.map((b) =>
+          b.id === activeBatch.id
+            ? {
+                ...b,
+                registrationClosed: nextClosed,
+                dataFinalized: nextClosed ? b.dataFinalized : false,
+                updatedAt: new Date().toISOString(),
+              }
+            : b
+        )
+      );
+    }
+    setStages((prev) =>
+      prev.map((s) =>
+        s.number === 3 ? { ...s, status: nextClosed ? 'selesai' : 'berjalan' } : s
+      )
+    );
+    setToast(
+      nextClosed
+        ? 'Pendaftaran peserta resmi ditutup. Selanjutnya lakukan Finalisasi Data Peserta.'
+        : 'Pendaftaran peserta dibuka kembali. Status finalisasi data otomatis dibatalkan.'
+    );
+  }
+
+  function handleToggleDataFinalized() {
+    if (!registrationLock.registrationClosed) {
+      setToast('Tutup pendaftaran peserta terlebih dahulu sebelum memfinalisasi data.');
+      return;
+    }
+    const nextFinal = !registrationLock.dataFinalized;
+    if (nextFinal && participants.length === 0) {
+      setToast('Belum ada data peserta untuk difinalisasi.');
+      return;
+    }
+    setRegistrationLock((prev) => ({
+      ...prev,
+      dataFinalized: nextFinal,
+      finalizedAt: nextFinal ? new Date().toISOString().slice(0, 10) : undefined,
+      finalizedBy: nextFinal ? currentUser?.nama || 'Admin Kwarcab' : undefined,
+    }));
+    if (activeBatch) {
+      setBatches((prev) =>
+        prev.map((b) =>
+          b.id === activeBatch.id
+            ? { ...b, dataFinalized: nextFinal, updatedAt: new Date().toISOString() }
+            : b
+        )
+      );
+    }
+    setToast(
+      nextFinal
+        ? 'Data peserta dinyatakan final. Tombol Bagi Acak Penilai Admin kini aktif.'
+        : 'Finalisasi data dibatalkan. Generate pembagian tugas dikunci kembali.'
+    );
+  }
+
+  function appendAuditLog(
+    action: string,
+    entityType: AuditEntityType,
+    entityId: string,
+    summary: string,
+    periodYear?: number
+  ) {
+    const entry: AuditLogEntry = {
+      id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      action,
+      entityType,
+      entityId,
+      actorId: currentUser?.id || 'system',
+      actorName: currentUser?.nama || 'Sistem',
+      actorRole: currentUser?.role || 'system',
+      summary,
+      periodYear,
+      timestamp: new Date().toISOString(),
+    };
+    setAuditLogs((prev) => [entry, ...prev]);
+  }
+
+  function handleCreateParticipant(newP: Participant) {
+    let targetMasterId = newP.masterId;
+    let targetIdInduk = newP.idInduk;
+
+    const batchYear = activeBatch?.tahun ?? new Date().getFullYear();
+
+    if (!targetMasterId || !targetIdInduk) {
+      targetMasterId = `gm-${Date.now()}`;
+      targetIdInduk = generateNextIdInduk(garudaMasters);
+      const createdMaster = createMasterFromParticipant(
+        newP,
+        targetMasterId,
+        targetIdInduk,
+        currentUser?.nama || 'Operator',
+        'perlu_verifikasi'
+      );
+      setGarudaMasters((prev) => {
+        const next = [createdMaster, ...prev];
+        const found = detectPotentialDuplicates(next, duplicateReports);
+        if (found.length > 0) {
+          setDuplicateReports((dPrev) => [...found, ...dPrev]);
+        }
+        return next;
+      });
+      appendAuditLog(
+        'CREATE_MASTER',
+        'garudaMaster',
+        targetMasterId,
+        `Profil induk baru dibuat (${targetIdInduk}) untuk ${newP.namaLengkap} (status perlu verifikasi).`,
+        batchYear
+      );
+    } else {
+      appendAuditLog(
+        'LINK_EXISTING_MASTER',
+        'garudaMaster',
+        targetMasterId,
+        `Pendaftaran baru ${newP.namaLengkap} (${newP.noRegistrasi}) ditautkan ke profil induk permanen ${targetIdInduk}.`,
+        batchYear
+      );
+    }
+
+    const enrichedParticipant: Participant = {
+      ...newP,
+      masterId: targetMasterId,
+      idInduk: targetIdInduk,
+      batchId: activeBatch?.id ?? newP.batchId,
+      batchCode: activeBatch?.batchCode ?? newP.batchCode,
+      batchNumber: activeBatch?.batchNumber ?? newP.batchNumber,
+    };
+
+    const newParticipation = participantToParticipation(
+      enrichedParticipant,
+      targetMasterId,
+      targetIdInduk,
+      batchYear,
+      false,
+      activeBatch
+        ? {
+            id: activeBatch.id,
+            batchCode: activeBatch.batchCode,
+            batchNumber: activeBatch.batchNumber,
+            namaBatch: activeBatch.namaBatch,
+          }
+        : undefined
+    );
+
+    setParticipants((prev) => [enrichedParticipant, ...prev]);
+    setGarudaParticipations((prev) => [newParticipation, ...prev]);
+    appendAuditLog(
+      'CREATE_PARTICIPATION',
+      'garudaParticipation',
+      newParticipation.id,
+      `Partisipasi ${newParticipation.periodeLabel} dibuat (${newP.noRegistrasi}) untuk ${newP.namaLengkap} · ${newP.golongan}.`,
+      batchYear
+    );
+    setRegisterOpen(false);
+    setToast(
+      `Peserta ${newP.namaLengkap} terdaftar (${newP.noRegistrasi} · ${targetIdInduk}).`
+    );
+  }
+
+  function handleUpdateParticipant(updated: Participant) {
+    setParticipants((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setSelectedParticipant((prev) => (prev && prev.id === updated.id ? updated : prev));
+    // Sync active 2026 participation record without overwriting archived periods
+    setGarudaParticipations((prev) =>
+      prev.map((gp) =>
+        gp.isArchivedPeriod === false &&
+        (gp.sourceParticipantId === updated.id || gp.noRegistrasi === updated.noRegistrasi)
+          ? {
+              ...gp,
+              golongan: updated.golongan,
+              kwarran: updated.kwarran,
+              gudepNomor: updated.gudepNomor,
+              namaPangkalan: updated.namaPangkalan,
+              status: updated.status,
+              adminReviewer: updated.adminReviewer,
+              adminReviewDate: updated.adminReviewDate,
+              adminSummaryNote: updated.adminSummaryNote,
+              interviewReviewer: updated.interviewReviewer,
+              interviewReviewDate: updated.interviewReviewDate,
+              interviewSummaryNote: updated.interviewSummaryNote,
+              interviewAverage: updated.interviewAverage,
+              gelarKaryaJudul: updated.gelarKaryaJudul,
+              nomorSk: updated.nomorSk,
+              nomorSertifikat: updated.nomorSertifikat,
+              nomorIdPelantikan: updated.nomorIdPelantikan,
+              sesiPelantikan: updated.sesiPelantikan,
+              tanggalPelantikan: updated.tanggalPelantikan,
+              assignedAdminAssessorId: updated.assignedAdminAssessorId,
+              updatedAt: new Date().toISOString(),
+            }
+          : gp
+      )
+    );
+    appendAuditLog(
+      'UPDATE_PARTICIPATION',
+      'garudaParticipation',
+      updated.noRegistrasi,
+      `Pembaruan status/penilaian ${updated.namaLengkap} (${updated.noRegistrasi}) menjadi "${updated.status}".`,
+      2026
+    );
+    setToast(`Perubahan untuk ${updated.namaLengkap} berhasil disimpan.`);
+  }
+
+  function handleApplyInterviewImports(golongan: Golongan, rows: ParsedInterviewRow[]) {
+    if (rows.length === 0) return;
+    if (!currentUser || !canRoleScoreInterviewGolongan(currentUser.role, golongan)) {
+      setToast(
+        `Akses ditolak: peran ${currentUser ? ROLE_MAP[currentUser.role].shortName : ''} tidak berwenang mengunggah nilai wawancara golongan ${golongan}.`
+      );
+      return;
+    }
+
+    const authorizedRows = rows.filter((r) => r.participant.golongan === golongan);
+    if (authorizedRows.length === 0) return;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
+    const rowById = new Map(authorizedRows.map((r) => [r.participant.id, r]));
+
+    setParticipants((prev) =>
+      prev.map((p) => {
+        const match = rowById.get(p.id);
+        if (!match) return p;
+        return {
+          ...p,
+          status: match.nextStatus,
+          interviewEvaluations: match.updatedEvaluations,
+          interviewAverage: match.average,
+          interviewReviewer: match.reviewer,
+          interviewReviewDate: today,
+          interviewSummaryNote: match.summaryNote,
+          gelarKaryaJudul: match.gelarKaryaJudul,
+        };
+      })
+    );
+
+    const rowByReg = new Map(authorizedRows.map((r) => [r.participant.noRegistrasi, r]));
+    setGarudaParticipations((prev) =>
+      prev.map((gp) => {
+        if (gp.isArchivedPeriod) return gp;
+        const match = rowByReg.get(gp.noRegistrasi);
+        if (!match) return gp;
+        return {
+          ...gp,
+          status: match.nextStatus,
+          interviewAverage: match.average,
+          interviewReviewer: match.reviewer,
+          interviewReviewDate: today,
+          interviewSummaryNote: match.summaryNote,
+          gelarKaryaJudul: match.gelarKaryaJudul,
+          updatedAt: nowIso,
+        };
+      })
+    );
+
+    appendAuditLog(
+      'IMPORT_INTERVIEW_EXCEL',
+      'garudaParticipation',
+      `${golongan.toLowerCase()}-${currentUser.role === 'kwarran' ? currentUser.kwarran || 'kwarran' : 'kwarcab'}`,
+      `Impor nilai wawancara Excel golongan ${golongan} berhasil diterapkan untuk ${authorizedRows.length} peserta oleh ${currentUser.nama}.`,
+      2026
+    );
+    setToast(
+      `Berhasil menerapkan nilai wawancara ${golongan} untuk ${authorizedRows.length} peserta.`
+    );
+  }
+
+  function handleUploadCustomTemplate(template: CustomInterviewTemplate) {
+    if (!currentUser || (currentUser.role !== 'admin_kwarcab' && currentUser.role !== 'super_admin')) {
+      setToast('Hanya Admin Kwarcab atau Super Admin yang dapat memperbarui template Excel.');
+      return;
+    }
+    setInterviewTemplates((prev) => ({
+      ...prev,
+      [template.golongan]: template,
+    }));
+    appendAuditLog(
+      'UPLOAD_INTERVIEW_TEMPLATE',
+      'system',
+      `template-${template.golongan.toLowerCase()}`,
+      `Memperbarui template form nilai wawancara golongan ${template.golongan}: "${template.fileName}" (${template.detectedHeaders.length} kolom terdeteksi).`,
+      2026
+    );
+    setToast(`Template form wawancara ${template.golongan} berhasil diperbarui.`);
+  }
+
+  function handleResetCustomTemplate(golongan: Golongan) {
+    if (!currentUser || (currentUser.role !== 'admin_kwarcab' && currentUser.role !== 'super_admin')) {
+      return;
+    }
+    setInterviewTemplates((prev) => {
+      const next = { ...prev };
+      delete next[golongan];
+      return next;
+    });
+    appendAuditLog(
+      'RESET_INTERVIEW_TEMPLATE',
+      'system',
+      `template-${golongan.toLowerCase()}`,
+      `Mengembalikan template form nilai wawancara golongan ${golongan} ke format Standar SOP.`,
+      2026
+    );
+    setToast(`Template golongan ${golongan} dikembalikan ke format Standar SOP.`);
+  }
+
+  function handleSaveAppSettings(next: AppSettings) {
+    if (!currentUser || currentUser.role !== 'super_admin') {
+      setToast('Hanya Super Admin yang dapat mengubah pengaturan aplikasi.');
+      return;
+    }
+    setAppSettings(next);
+    appendAuditLog(
+      'UPDATE_APP_SETTINGS',
+      'system',
+      'app-settings',
+      `Memperbarui identitas aplikasi: "${next.appName}" — "${next.organizationName}".`,
+      2026
+    );
+    setToast('Pengaturan aplikasi berhasil disimpan.');
+  }
+
+  function handleResetAppSettings() {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    setAppSettings(DEFAULT_APP_SETTINGS);
+    appendAuditLog(
+      'RESET_APP_SETTINGS',
+      'system',
+      'app-settings',
+      'Mengembalikan nama aplikasi, logo, banner, dan gambar pendukung ke bawaan.',
+      2026
+    );
+    setToast('Pengaturan aplikasi dikembalikan ke bawaan.');
+  }
+
+  function handleAssignAssessor(
+    participantId: string,
+    field: 'assignedAdminAssessorId',
+    assessorId: string | undefined
+  ) {
+    const target = participants.find((p) => p.id === participantId);
+    setParticipants((prev) =>
+      prev.map((p) => (p.id === participantId ? { ...p, [field]: assessorId } : p))
+    );
+    setSelectedParticipant((prev) =>
+      prev && prev.id === participantId ? { ...prev, [field]: assessorId } : prev
+    );
+    if (target) {
+      setGarudaParticipations((prev) =>
+        prev.map((gp) =>
+          gp.isArchivedPeriod === false &&
+          (gp.sourceParticipantId === target.id || gp.noRegistrasi === target.noRegistrasi)
+            ? { ...gp, [field]: assessorId, updatedAt: new Date().toISOString() }
+            : gp
+        )
+      );
+    }
+    const assessor = assessorId ? accounts.find((a) => a.id === assessorId) : null;
+    const roleLabel =
+      field === 'assignedAdminAssessorId' ? 'Penilai Administrasi' : 'Penilai Wawancara';
+    setToast(
+      assessor
+        ? `${roleLabel} ditetapkan ke ${assessor.nama}.`
+        : `Penugasan ${roleLabel} dilepas.`
+    );
+  }
+
+  function handleDistributeAdminRandom(
+    mode: 'hanya_belum' | 'acak_ulang'
+  ): AdminDistributionSummary | null {
+    if (!registrationLock.registrationClosed || !registrationLock.dataFinalized) {
+      setToast(
+        'Generate pembagian tugas hanya dapat dilakukan setelah pendaftaran ditutup dan data peserta final.'
+      );
+      return null;
+    }
+    const summary = distributeAdminAssessorsRandomly(participants, accounts, mode);
+    setParticipants(summary.updatedParticipants);
+    const updatedMap = new Map(summary.updatedParticipants.map((p) => [p.noRegistrasi, p.assignedAdminAssessorId]));
+    setGarudaParticipations((prev) =>
+      prev.map((gp) =>
+        gp.isArchivedPeriod === false && updatedMap.has(gp.noRegistrasi)
+          ? {
+              ...gp,
+              assignedAdminAssessorId: updatedMap.get(gp.noRegistrasi),
+              updatedAt: new Date().toISOString(),
+            }
+          : gp
+      )
+    );
+    if (selectedParticipant) {
+      const updatedSel = summary.updatedParticipants.find(
+        (p) => p.id === selectedParticipant.id
+      );
+      if (updatedSel) setSelectedParticipant(updatedSel);
+    }
+    appendAuditLog(
+      'DISTRIBUTE_ASSESSORS',
+      'periode',
+      '2026',
+      `Pembagian acak seimbang penilai administrasi dijalankan untuk ${summary.assignedCount} peserta periode 2026.`,
+      2026
+    );
+    setToast(
+      `Berhasil membagi ${summary.assignedCount} peserta secara acak & seimbang ke Pelatih Pusdik sesuai golongannya.`
+    );
+    return summary;
+  }
+
+  // === Database Induk Handlers ===
+
+  function handleVerifyMaster(masterId: string) {
+    const target = garudaMasters.find((m) => m.id === masterId);
+    if (!target) return;
+    const today = new Date().toISOString().slice(0, 10);
+    setGarudaMasters((prev) =>
+      prev.map((m) =>
+        m.id === masterId
+          ? {
+              ...m,
+              verificationStatus: 'terverifikasi',
+              verifiedByName: currentUser?.nama || 'Admin Kwarcab',
+              verifiedAt: today,
+              updatedAt: new Date().toISOString(),
+            }
+          : m
+      )
+    );
+    appendAuditLog(
+      'VERIFY_MASTER',
+      'garudaMaster',
+      masterId,
+      `Profil induk ${target.namaLengkap} (${target.idInduk}) diverifikasi oleh ${currentUser?.nama || 'Admin Kwarcab'}.`
+    );
+    setToast(`Profil induk ${target.idInduk} berhasil diverifikasi.`);
+  }
+
+  function handleUpdateMaster(
+    masterId: string,
+    updates: Partial<
+      Pick<
+        GarudaMaster,
+        | 'namaLengkap'
+        | 'tempatLahir'
+        | 'tanggalLahir'
+        | 'ntaKta'
+        | 'kwarranAsal'
+        | 'gudepAsalNomor'
+        | 'namaPangkalanAsal'
+      >
+    >
+  ) {
+    const target = garudaMasters.find((m) => m.id === masterId);
+    if (!target) return;
+    setGarudaMasters((prev) =>
+      prev.map((m) =>
+        m.id === masterId
+          ? {
+              ...m,
+              ...updates,
+              namaNormalized: updates.namaLengkap
+                ? normalizePersonName(updates.namaLengkap)
+                : m.namaNormalized,
+              updatedAt: new Date().toISOString(),
+            }
+          : m
+      )
+    );
+    appendAuditLog(
+      'UPDATE_MASTER',
+      'garudaMaster',
+      masterId,
+      `Biodata profil induk ${target.idInduk} (${target.namaLengkap}) diperbarui.`
+    );
+    setToast(`Biodata ${target.idInduk} diperbarui.`);
+  }
+
+  function handleEnrollParticipation(payload: {
+    mode: 'existing' | 'new';
+    existingMasterId?: string;
+    newMaster?: {
+      namaLengkap: string;
+      gender: Gender;
+      tempatLahir: string;
+      tanggalLahir: string;
+      ntaKta: string;
+      kwarranAsal: string;
+      gudepAsalNomor: string;
+      namaPangkalanAsal: string;
+    };
+    tahunSeleksi: number;
+    noRegistrasi: string;
+    golongan: Golongan;
+    kwarran: string;
+    gudepNomor: string;
+    namaPangkalan: string;
+    namaPembina: string;
+    noHpPembina?: string;
+    tanggalDaftar: string;
+    status: ParticipantStatus;
+    interviewAverage?: number;
+    gelarKaryaJudul?: string;
+    nomorSk?: string;
+    nomorSertifikat?: string;
+    tanggalPelantikan?: string;
+    isArchivedPeriod: boolean;
+  }) {
+    const nowIso = new Date().toISOString();
+    let masterId = payload.existingMasterId || '';
+    let idInduk = '';
+    let masterName = '';
+
+    if (payload.mode === 'new' && payload.newMaster) {
+      masterId = `gm-${Date.now()}`;
+      idInduk = generateNextIdInduk(garudaMasters);
+      masterName = payload.newMaster.namaLengkap;
+      const created: GarudaMaster = {
+        id: masterId,
+        idInduk,
+        namaLengkap: payload.newMaster.namaLengkap,
+        namaNormalized: normalizePersonName(payload.newMaster.namaLengkap),
+        gender: payload.newMaster.gender,
+        tempatLahir: payload.newMaster.tempatLahir,
+        tanggalLahir: payload.newMaster.tanggalLahir,
+        ntaKta: payload.newMaster.ntaKta,
+        kwarranAsal: payload.newMaster.kwarranAsal,
+        gudepAsalNomor: payload.newMaster.gudepAsalNomor,
+        namaPangkalanAsal: payload.newMaster.namaPangkalanAsal,
+        verificationStatus: 'terverifikasi',
+        createdByName: currentUser?.nama || 'Admin Kwarcab',
+        verifiedByName: currentUser?.nama || 'Admin Kwarcab',
+        verifiedAt: nowIso.slice(0, 10),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setGarudaMasters((prev) => [created, ...prev]);
+      appendAuditLog(
+        'CREATE_MASTER',
+        'garudaMaster',
+        masterId,
+        `Profil induk baru ${idInduk} (${created.namaLengkap}) dibuat melalui Database Induk.`,
+        payload.tahunSeleksi
+      );
+    } else {
+      const existing = garudaMasters.find((m) => m.id === masterId);
+      if (!existing) return;
+      idInduk = existing.idInduk;
+      masterName = existing.namaLengkap;
+    }
+
+    const newParticipation: GarudaParticipation = {
+      id: `gp-${payload.tahunSeleksi}-${Date.now()}`,
+      masterId,
+      idInduk,
+      tahunSeleksi: payload.tahunSeleksi,
+      periodeLabel: `Periode ${payload.tahunSeleksi}`,
+      noRegistrasi: payload.noRegistrasi,
+      golongan: payload.golongan,
+      kwarran: payload.kwarran,
+      gudepNomor: payload.gudepNomor,
+      namaPangkalan: payload.namaPangkalan,
+      namaPembina: payload.namaPembina,
+      noHpPembina: payload.noHpPembina,
+      tanggalDaftar: payload.tanggalDaftar,
+      status: payload.status,
+      interviewAverage: payload.interviewAverage,
+      gelarKaryaJudul: payload.gelarKaryaJudul,
+      nomorSk: payload.nomorSk,
+      nomorSertifikat: payload.nomorSertifikat,
+      tanggalPelantikan: payload.tanggalPelantikan,
+      isArchivedPeriod: payload.isArchivedPeriod,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setGarudaParticipations((prev) => [newParticipation, ...prev]);
+    appendAuditLog(
+      'ENROLL_PERIOD',
+      'garudaParticipation',
+      newParticipation.id,
+      `Partisipasi ${newParticipation.periodeLabel} (${payload.noRegistrasi}) ditambahkan untuk ${masterName} (${idInduk}) · ${payload.golongan}.`,
+      payload.tahunSeleksi
+    );
+    setToast(
+      `Partisipasi ${payload.tahunSeleksi} (${payload.noRegistrasi}) ditambahkan ke ${idInduk}.`
+    );
+  }
+
+  function handleMergeDuplicate(reportId: string, note: string) {
+    const report = duplicateReports.find((r) => r.id === reportId);
+    if (!report) return;
+    const primary = garudaMasters.find((m) => m.id === report.primaryMasterId);
+    const candidate = garudaMasters.find((m) => m.id === report.candidateMasterId);
+    if (!primary || !candidate) return;
+
+    const nowIso = new Date().toISOString();
+    const movedCount = garudaParticipations.filter(
+      (p) => p.masterId === candidate.id
+    ).length;
+
+    // Transfer all participations from candidate to surviving primary masterId & idInduk
+    setGarudaParticipations((prev) =>
+      prev.map((p) =>
+        p.masterId === candidate.id
+          ? {
+              ...p,
+              masterId: primary.id,
+              idInduk: primary.idInduk,
+              updatedAt: nowIso,
+            }
+          : p
+      )
+    );
+
+    // Keep candidate record as historical audit trail marked duplikat_digabung
+    setGarudaMasters((prev) =>
+      prev.map((m) =>
+        m.id === candidate.id
+          ? {
+              ...m,
+              verificationStatus: 'duplikat_digabung',
+              mergedIntoMasterId: primary.id,
+              verifiedByName: currentUser?.nama || 'Admin Kwarcab',
+              verifiedAt: nowIso.slice(0, 10),
+              updatedAt: nowIso,
+            }
+          : m
+      )
+    );
+
+    setDuplicateReports((prev) =>
+      prev.map((r) =>
+        r.id === reportId
+          ? {
+              ...r,
+              status: 'digabung',
+              resolutionNote: note || 'Riwayat digabungkan ke profil induk utama.',
+              resolvedByName: currentUser?.nama || 'Admin Kwarcab',
+              resolvedAt: nowIso.slice(0, 10),
+              updatedAt: nowIso,
+            }
+          : r
+      )
+    );
+
+    appendAuditLog(
+      'MERGE_DUPLICATE',
+      'duplicateReport',
+      reportId,
+      `Kandidat ${candidate.idInduk} (${candidate.namaLengkap}) digabung ke ${primary.idInduk} (${primary.namaLengkap}). ${movedCount} riwayat partisipasi dipindahkan utuh.`
+    );
+    setToast(
+      `Penggabungan berhasil: ${movedCount} riwayat partisipasi dipindahkan ke ${primary.idInduk}.`
+    );
+  }
+
+  function handleResolveDuplicate(
+    reportId: string,
+    resolution: 'individu_berbeda' | 'diabaikan',
+    note: string
+  ) {
+    const report = duplicateReports.find((r) => r.id === reportId);
+    if (!report) return;
+    const nowIso = new Date().toISOString();
+
+    setDuplicateReports((prev) =>
+      prev.map((r) =>
+        r.id === reportId
+          ? {
+              ...r,
+              status: resolution,
+              resolutionNote:
+                note ||
+                (resolution === 'individu_berbeda'
+                  ? 'Ditetapkan sebagai dua individu berbeda.'
+                  : 'Laporan diabaikan.'),
+              resolvedByName: currentUser?.nama || 'Admin Kwarcab',
+              resolvedAt: nowIso.slice(0, 10),
+              updatedAt: nowIso,
+            }
+          : r
+      )
+    );
+
+    if (resolution === 'individu_berbeda') {
+      setGarudaMasters((prev) =>
+        prev.map((m) =>
+          m.id === report.candidateMasterId && m.verificationStatus === 'perlu_verifikasi'
+            ? {
+                ...m,
+                verificationStatus: 'terverifikasi',
+                verifiedByName: currentUser?.nama || 'Admin Kwarcab',
+                verifiedAt: nowIso.slice(0, 10),
+                updatedAt: nowIso,
+              }
+            : m
+        )
+      );
+    }
+
+    appendAuditLog(
+      resolution === 'individu_berbeda' ? 'MARK_DISTINCT' : 'IGNORE_DUPLICATE',
+      'duplicateReport',
+      reportId,
+      `Laporan duplikat ${reportId} diselesaikan sebagai "${resolution}".`
+    );
+    setToast(
+      resolution === 'individu_berbeda'
+        ? 'Pasangan profil ditetapkan sebagai individu berbeda.'
+        : 'Laporan duplikat diabaikan.'
+    );
+  }
+
+  function handleRescanDuplicates(): number {
+    const found = detectPotentialDuplicates(garudaMasters, duplicateReports);
+    if (found.length > 0) {
+      setDuplicateReports((prev) => [...found, ...prev]);
+      appendAuditLog(
+        'DUPLICATE_SCAN',
+        'duplicateReport',
+        'manual-scan',
+        `Pemindaian manual menemukan ${found.length} pasangan baru terindikasi duplikat.`
+      );
+      setToast(`Ditemukan ${found.length} pasangan baru terindikasi data ganda.`);
+    } else {
+      setToast('Pemindaian selesai: tidak ada dugaan data ganda baru.');
+    }
+    return found.length;
+  }
+
+  function handleLogExport(exportLabel: string, rowCount: number) {
+    appendAuditLog(
+      'EXPORT_CSV',
+      'export',
+      'database-induk',
+      `${exportLabel} (${rowCount} baris) diunduh oleh ${currentUser?.nama || 'Pengguna'}.`
+    );
+    setToast(`${exportLabel} berhasil diunduh (${rowCount} baris).`);
+  }
+
+  function handleUpdateStage(stageNumber: number, updates: Partial<ScheduleStage>) {
+    setStages((prev) =>
+      prev.map((s) => (s.number === stageNumber ? { ...s, ...updates } : s))
+    );
+    if (stageNumber === 3 && updates.status) {
+      if (updates.status === 'selesai') {
+        setRegistrationLock((prev) => ({
+          ...prev,
+          registrationClosed: true,
+          closedAt: prev.closedAt || new Date().toISOString().slice(0, 10),
+        }));
+      } else {
+        setRegistrationLock({
+          registrationClosed: false,
+          dataFinalized: false,
+        });
+      }
+    }
+    setToast(`Jadwal Tahap ${stageNumber} diperbarui.`);
+  }
+
+  function handlePrintDocument(p: Participant, docType: DocType) {
+    setSelectedParticipant(null);
+    setPrintTarget({ id: p.id, docType });
+    setActiveTab('dokumen');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // === Database Batch Handlers (Super Admin only) ===
+
+  function handleCreateBatch(newBatch: SelectionBatch, activateImmediately: boolean) {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const nowIso = new Date().toISOString();
+    setBatches((prev) => {
+      const updatedPrev = activateImmediately
+        ? prev.map((b) =>
+            b.status === 'aktif'
+              ? { ...b, status: 'ditutup' as const, registrationClosed: true, updatedAt: nowIso }
+              : b
+          )
+        : prev;
+      return [{ ...newBatch, status: activateImmediately ? 'aktif' : 'draft' }, ...updatedPrev];
+    });
+    if (activateImmediately) {
+      setRegistrationLock({ registrationClosed: false, dataFinalized: false });
+      setStages((prev) =>
+        prev.map((s) =>
+          s.number === 14 ? { ...s, startDate: newBatch.tanggalPelantikan } : s
+        )
+      );
+    }
+    appendAuditLog(
+      'CREATE_BATCH',
+      'periode',
+      newBatch.id,
+      `Database batch baru ${newBatch.namaBatch} (${newBatch.batchCode}) dibuat oleh ${currentUser.nama}${activateImmediately ? ' dan langsung diaktifkan.' : ' sebagai draf.'}`,
+      newBatch.tahun
+    );
+    setToast(
+      `Database batch ${newBatch.namaBatch} (${newBatch.batchCode}) berhasil dibuat${activateImmediately ? ' & diaktifkan' : ''}.`
+    );
+  }
+
+  function handleCreateYearBatches(tahun: number) {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const candidates = makeDefaultYearBatches(tahun, currentUser.nama);
+    const toAdd = candidates.filter(
+      (c) => !batches.some((b) => b.tahun === c.tahun && b.batchNumber === c.batchNumber)
+    );
+    if (toAdd.length === 0) {
+      setToast(`Batch 1 dan Batch 2 tahun ${tahun} sudah tersedia.`);
+      return;
+    }
+    setBatches((prev) => [...toAdd, ...prev]);
+    appendAuditLog(
+      'CREATE_YEAR_BATCHES',
+      'periode',
+      `year-${tahun}`,
+      `${toAdd.length} database batch tahun ${tahun} (${toAdd.map((b) => b.batchCode).join(', ')}) dibuat sebagai draf.`,
+      tahun
+    );
+    setToast(`Berhasil membuat ${toAdd.length} database batch untuk tahun ${tahun}.`);
+  }
+
+  function handleActivateBatch(batchId: string) {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const target = batches.find((b) => b.id === batchId);
+    if (!target || target.status === 'arsip') return;
+    const nowIso = new Date().toISOString();
+    setBatches((prev) =>
+      prev.map((b) => {
+        if (b.id === batchId) {
+          return { ...b, status: 'aktif', updatedAt: nowIso };
+        }
+        if (b.status === 'aktif') {
+          return { ...b, status: 'ditutup', registrationClosed: true, updatedAt: nowIso };
+        }
+        return b;
+      })
+    );
+    setRegistrationLock({
+      registrationClosed: target.registrationClosed,
+      dataFinalized: target.dataFinalized,
+    });
+    setStages((prev) =>
+      prev.map((s) => {
+        if (s.number === 14) return { ...s, startDate: target.tanggalPelantikan };
+        if (s.number === 3)
+          return { ...s, status: target.registrationClosed ? 'selesai' : 'berjalan' };
+        return s;
+      })
+    );
+    appendAuditLog(
+      'ACTIVATE_BATCH',
+      'periode',
+      batchId,
+      `Batch ${target.namaBatch} (${target.batchCode}) diaktifkan. Batch aktif sebelumnya ditutup tanpa menghapus arsip.`,
+      target.tahun
+    );
+    setToast(`Batch aktif berpindah ke ${target.namaBatch} (${target.batchCode}).`);
+  }
+
+  function handleUpdateBatch(
+    batchId: string,
+    updates: Partial<
+      Pick<
+        SelectionBatch,
+        | 'namaBatch'
+        | 'tanggalMulaiDaftar'
+        | 'tanggalTutupDaftar'
+        | 'tanggalPelantikan'
+        | 'skNomorPrefix'
+        | 'catatan'
+      >
+    >
+  ) {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const target = batches.find((b) => b.id === batchId);
+    if (!target || target.status === 'arsip') return;
+    setBatches((prev) =>
+      prev.map((b) =>
+        b.id === batchId ? { ...b, ...updates, updatedAt: new Date().toISOString() } : b
+      )
+    );
+    if (target.status === 'aktif' && updates.tanggalPelantikan) {
+      setStages((prev) =>
+        prev.map((s) =>
+          s.number === 14 ? { ...s, startDate: updates.tanggalPelantikan! } : s
+        )
+      );
+    }
+    appendAuditLog(
+      'UPDATE_BATCH',
+      'periode',
+      batchId,
+      `Jadwal/keterangan batch ${target.batchCode} diperbarui oleh ${currentUser.nama}.`,
+      target.tahun
+    );
+    setToast(`Perubahan batch ${target.batchCode} disimpan.`);
+  }
+
+  function handleToggleBatchRegistration(batchId: string) {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const target = batches.find((b) => b.id === batchId);
+    if (!target) return;
+    if (activeBatch && activeBatch.id === batchId) {
+      handleToggleRegistrationClosed();
+      return;
+    }
+    const nextClosed = !target.registrationClosed;
+    setBatches((prev) =>
+      prev.map((b) =>
+        b.id === batchId
+          ? {
+              ...b,
+              registrationClosed: nextClosed,
+              dataFinalized: nextClosed ? b.dataFinalized : false,
+              updatedAt: new Date().toISOString(),
+            }
+          : b
+      )
+    );
+    setToast(
+      `Pendaftaran batch ${target.batchCode} ${nextClosed ? 'ditutup' : 'dibuka kembali'}.`
+    );
+  }
+
+  function handleArchiveBatch(batchId: string) {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const target = batches.find((b) => b.id === batchId);
+    if (!target) return;
+    const nowIso = new Date().toISOString();
+    setBatches((prev) =>
+      prev.map((b) =>
+        b.id === batchId
+          ? {
+              ...b,
+              status: 'arsip',
+              registrationClosed: true,
+              dataFinalized: true,
+              updatedAt: nowIso,
+            }
+          : b
+      )
+    );
+    setGarudaParticipations((prev) =>
+      prev.map((gp) =>
+        gp.batchId === batchId ? { ...gp, isArchivedPeriod: true, updatedAt: nowIso } : gp
+      )
+    );
+    if (activeBatch?.id === batchId) {
+      setRegistrationLock({ registrationClosed: true, dataFinalized: true });
+    }
+    appendAuditLog(
+      'ARCHIVE_BATCH',
+      'periode',
+      batchId,
+      `Batch ${target.namaBatch} (${target.batchCode}) diarsipkan secara permanen.`,
+      target.tahun
+    );
+    setToast(`Batch ${target.namaBatch} diarsipkan secara permanen.`);
+  }
+
+  function handleDeleteDraftBatch(batchId: string) {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const target = batches.find((b) => b.id === batchId);
+    if (!target || target.status === 'aktif') return;
+    const linkedCount = garudaParticipations.filter(
+      (gp) => (gp.batchId || `batch-${gp.tahunSeleksi}-${gp.batchNumber || 1}`) === batchId
+    ).length;
+    if (linkedCount > 0) {
+      setToast('Batch yang sudah memiliki riwayat peserta tidak dapat dihapus.');
+      return;
+    }
+    setBatches((prev) => prev.filter((b) => b.id !== batchId));
+    appendAuditLog(
+      'DELETE_EMPTY_BATCH',
+      'periode',
+      batchId,
+      `Draf batch kosong ${target.namaBatch} (${target.batchCode}) dihapus.`,
+      target.tahun
+    );
+    setToast(`Draf batch kosong ${target.batchCode} berhasil dihapus.`);
+  }
+
+  function handleOpenBatchInDatabase(batchId: string) {
+    setDatabaseBatchFilter(batchId);
+    handleNavigate('database');
+  }
+
+  function handleClearAllSampleData() {
+    if (!currentUser || currentUser.role !== 'super_admin') return;
+    const preservedAccounts = accounts.filter((a) => a.id === currentUser.id);
+    setAccounts(preservedAccounts.length > 0 ? preservedAccounts : [currentUser]);
+    setParticipants([]);
+    setGarudaMasters([]);
+    setGarudaParticipations([]);
+    setDuplicateReports([]);
+    setBatches([]);
+    setRegistrationLock(DEFAULT_LOCK);
+    setStages(INITIAL_SCHEDULE_STAGES);
+    setSelectedParticipant(null);
+    setClearSampleModalOpen(false);
+    setAuditLogs([
+      {
+        id: `log-clear-${Date.now()}`,
+        action: 'CLEAR_SAMPLE_DATA',
+        entityType: 'system',
+        entityId: 'all-collections',
+        actorId: currentUser.id,
+        actorName: currentUser.nama,
+        actorRole: currentUser.role,
+        summary:
+          'Seluruh data contoh (peserta, profil induk, riwayat partisipasi, laporan duplikat, database batch contoh, dan akun contoh) dikosongkan oleh Super Admin. Akun Super Admin tetap aktif.',
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+    setToast(
+      'Seluruh data contoh berhasil dikosongkan. Silakan buat batch baru di menu Database Batch.'
+    );
+  }
+
+  function handleResetDemoData() {
+    if (role !== 'super_admin') return;
+    setAccounts(INITIAL_ACCOUNTS);
+    setParticipants(INITIAL_PARTICIPANTS);
+    setStages(INITIAL_SCHEDULE_STAGES);
+    setRegistrationLock(DEFAULT_LOCK);
+    setGarudaMasters(INITIAL_GARUDA_MASTERS);
+    setGarudaParticipations(INITIAL_GARUDA_PARTICIPATIONS);
+    setDuplicateReports(INITIAL_DUPLICATE_REPORTS);
+    setAuditLogs(INITIAL_AUDIT_LOGS);
+    setBatches(INITIAL_SELECTION_BATCHES);
+    setInterviewTemplates({});
+    setDatabaseBatchFilter('semua');
+    localStorage.removeItem(STORAGE_KEY_ACCOUNTS);
+    localStorage.removeItem(STORAGE_KEY_PARTICIPANTS);
+    localStorage.removeItem(STORAGE_KEY_STAGES);
+    localStorage.removeItem(STORAGE_KEY_LOCK);
+    localStorage.removeItem(STORAGE_KEY_MASTERS);
+    localStorage.removeItem(STORAGE_KEY_PARTICIPATIONS);
+    localStorage.removeItem(STORAGE_KEY_DUPLICATES);
+    localStorage.removeItem(STORAGE_KEY_AUDIT);
+    localStorage.removeItem(STORAGE_KEY_BATCHES);
+    localStorage.removeItem(STORAGE_KEY_INTERVIEW_TEMPLATES);
+    setCurrentUserId(null);
+    setToast('Data akun, peserta, batch, dan Database Induk dikembalikan ke kondisi awal.');
+  }
+
+  if (!currentUser) {
+    return (
+      <>
+        <LoginView
+          initialMode={loginPageMode}
+          accounts={accounts}
+          pelantikanDate={pelantikanDate}
+          appSettings={appSettings}
+          onLoginSuccess={handleLoginSuccess}
+          onRegisterGudep={handleRegisterGudep}
+        />
+        {toast && (
+          <div
+            role="status"
+            className="no-print fixed bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 px-4 py-3 bg-[#231A16] text-white text-xs font-medium shadow-lg border border-white/10 rounded-xl sm:max-w-sm"
+          >
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const mobileBottomTabIds: NavTab[] =
+    role === 'gudep'
+      ? ['beranda', 'peserta', 'dokumen', 'database']
+      : role === 'pelatih_pusdik'
+        ? ['beranda', 'peserta', 'sop', 'database']
+        : ['beranda', 'peserta', 'rekap', 'database'];
+
+  const mobileBottomLabel = (id: NavTab) => {
+    switch (id) {
+      case 'beranda':
+        return 'Beranda';
+      case 'peserta':
+        return 'Peserta';
+      case 'rekap':
+        return 'Rekap';
+      case 'database':
+        return 'Induk';
+      case 'dokumen':
+        return 'Cetak';
+      case 'sop':
+        return 'SOP';
+      default:
+        return NAV_ITEMS.find((n) => n.id === id)?.label || id;
+    }
+  };
+
+  const sidebarContent = (
+    <div className="h-full flex flex-col bg-[#231A16] text-stone-100">
+      <div className="px-5 py-5 border-b border-white/10 flex items-center gap-3">
+        <img
+          src={appSettings.logoUrl}
+          alt={`Logo ${appSettings.appName}`}
+          referrerPolicy="no-referrer"
+          className="w-9 h-9 rounded-xl object-cover border border-amber-300/45 bg-[#FAF6EB] shrink-0"
+        />
+        <div className="min-w-0 pr-6 lg:pr-0">
+          <div className="text-base font-bold tracking-tight font-display text-white truncate">
+            {appSettings.appName}
+          </div>
+          <div className="text-[11px] text-stone-300 mt-0.5 leading-snug truncate">
+            {appSettings.organizationShortName}
+          </div>
+        </div>
+      </div>
+
+      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Menu utama">
+        {visibleNav.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          const showPendingCount = item.id === 'akun' && pendingGudepCount > 0;
+          const showDupCount =
+            item.id === 'database' &&
+            (role === 'super_admin' || role === 'admin_kwarcab') &&
+            pendingDuplicateCount > 0;
+          return (
+            <button
+              key={item.id}
+              onClick={() => handleNavigate(item.id)}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                active
+                  ? 'bg-[#3B2E28] text-amber-200 shadow-xs'
+                  : 'text-stone-300 hover:bg-white/6 hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {showPendingCount && (
+                <span className="text-xs font-mono tabular-nums text-amber-300 font-semibold">
+                  {pendingGudepCount}
+                </span>
+              )}
+              {showDupCount && (
+                <span className="text-xs font-mono tabular-nums text-amber-300 font-semibold">
+                  {pendingDuplicateCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Account Footer */}
+      <div className="p-4 border-t border-white/10 space-y-2.5 bg-[#1B1310]">
+        <div className="space-y-0.5">
+          <div className="text-[11px] text-stone-400">Akun Aktif</div>
+          <div className="text-xs font-semibold text-white truncate">
+            {currentUser.namaPangkalan || currentUser.nama}
+          </div>
+          <div className="text-[11px] text-stone-400 truncate">
+            {ROLE_MAP[currentUser.role].name}
+            {currentUser.role === 'gudep' && (
+              <span>
+                {' '}
+                ·{' '}
+                {currentUser.status === 'disetujui'
+                  ? 'Aktif'
+                  : currentUser.status === 'menunggu'
+                    ? 'Menunggu'
+                    : 'Ditolak'}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <button
+          onClick={handleLogout}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium text-white bg-white/10 hover:bg-white/15 transition-colors cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Keluar
+        </button>
+
+        {role === 'super_admin' && (
+          <>
+            <button
+              onClick={() => setClearSampleModalOpen(true)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] text-red-200 hover:text-white border border-red-400/30 hover:bg-red-950/60 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              Kosongkan Data Contoh
+            </button>
+
+            <button
+              onClick={handleResetDemoData}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] text-stone-400 hover:text-white border border-white/10 hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset Data Simulasi
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-[#F4F4F1] text-[#1C1917]">
+      {/* Desktop Sidebar */}
+      <aside className="no-print hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="no-print fixed inset-0 z-50 lg:hidden flex">
+          <div className="w-72 max-w-[85vw] h-full shadow-2xl relative z-10 rounded-r-2xl overflow-hidden">
+            {sidebarContent}
+            <button
+              onClick={() => setMobileMenuOpen(false)}
+              className="absolute top-4 right-3 text-stone-300 hover:text-white p-2 rounded-xl hover:bg-white/10 cursor-pointer"
+              aria-label="Tutup menu"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div
+            className="flex-1 bg-black/50 backdrop-blur-[1px]"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clean Single-Row Translucent Top Bar */}
+        <header className="no-print sticky top-0 z-30 h-14 px-4 sm:px-6 lg:px-8 bg-white/90 backdrop-blur-md border-b border-stone-200/80 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={appSettings.logoUrl}
+              alt={`Logo ${appSettings.appName}`}
+              referrerPolicy="no-referrer"
+              className="lg:hidden w-7 h-7 rounded-lg object-cover border border-stone-200 bg-[#FAF6EB] shrink-0"
+            />
+            <div className="text-sm font-medium text-stone-500 truncate whitespace-nowrap">
+              <span className="hidden sm:inline">{appSettings.appName}</span>
+              <span className="hidden sm:inline mx-2 text-stone-300">/</span>
+              <span className="text-stone-900 font-semibold">
+                {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {activeBatch && (
+              <span className="hidden md:inline font-mono text-[11px] text-stone-600 border border-stone-200 bg-stone-50 px-2.5 py-1 rounded-lg whitespace-nowrap">
+                {activeBatch.batchCode}
+              </span>
+            )}
+            <span className="hidden sm:inline text-xs text-stone-600 whitespace-nowrap max-w-[180px] truncate">
+              {currentUser.namaPangkalan || currentUser.nama}
+            </span>
+            {(role === 'gudep' || role === 'admin_kwarcab' || role === 'super_admin') && (
+              <button
+                type="button"
+                disabled={registrationLock.registrationClosed}
+                onClick={handleOpenRegister}
+                className={`px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  registrationLock.registrationClosed
+                    ? 'bg-stone-200 text-stone-500 cursor-not-allowed'
+                    : 'bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer'
+                }`}
+              >
+                {registrationLock.registrationClosed ? (
+                  <>
+                    <span className="sm:hidden">Tutup</span>
+                    <span className="hidden sm:inline">Pendaftaran Ditutup</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="sm:hidden">+ Daftar</span>
+                    <span className="hidden sm:inline">Daftar Peserta</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Pending Gudep Approval Banner */}
+        {isUnapprovedGudep && (
+          <div className="no-print px-4 sm:px-6 lg:px-8 py-3 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Status Akun Gudep:</strong>{' '}
+              {currentUser.status === 'menunggu'
+                ? 'Menunggu persetujuan Admin Kwarcab. Pendaftaran calon Pramuka Garuda akan terbuka setelah disetujui.'
+                : `Akun ditolak${currentUser.rejectionNote ? ` — ${currentUser.rejectionNote}` : ''}.`}
+            </span>
+            <button
+              onClick={handleLogout}
+              className="font-semibold text-amber-900 underline cursor-pointer whitespace-nowrap"
+            >
+              Keluar
+            </button>
+          </div>
+        )}
+
+        {/* Main Viewport */}
+        <main className="flex-1 px-4 py-5 sm:p-6 lg:p-8 max-w-[1320px] w-full mx-auto">
+          {activeTab === 'beranda' && (
+            <DashboardView
+              role={role}
+              participants={scopedParticipants}
+              stages={stages}
+              scopeText={scopeText}
+              appSettings={appSettings}
+              onNavigate={handleNavigate}
+              onOpenRegister={handleOpenRegister}
+              onSelectParticipant={(p) => setSelectedParticipant(p)}
+            />
+          )}
+
+          {activeTab === 'skenario' && (
+            <ScenarioView stages={stages} onNavigate={handleNavigate} />
+          )}
+
+          {activeTab === 'akun' && (
+            <AccountsView
+              currentUser={currentUser}
+              accounts={accounts}
+              participants={participants}
+              onCreateAccount={handleCreateNonGudepAccount}
+              onUpdateAccountStatus={handleUpdateAccountStatus}
+              onUpdateTrainerGolongan={handleUpdateTrainerGolongan}
+              onRequestClearSampleData={
+                role === 'super_admin' ? () => setClearSampleModalOpen(true) : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'batch' && role === 'super_admin' && (
+            <BatchDatabaseView
+              batches={batches}
+              participations={garudaParticipations}
+              createdByName={currentUser.nama}
+              onCreateBatch={handleCreateBatch}
+              onCreateYearBatches={handleCreateYearBatches}
+              onActivateBatch={handleActivateBatch}
+              onUpdateBatch={handleUpdateBatch}
+              onToggleRegistrationClosed={handleToggleBatchRegistration}
+              onArchiveBatch={handleArchiveBatch}
+              onDeleteDraftBatch={handleDeleteDraftBatch}
+              onOpenInDatabase={handleOpenBatchInDatabase}
+            />
+          )}
+
+          {activeTab === 'jadwal' && (
+            <TimelineView
+              role={role}
+              stages={stages}
+              onUpdateStage={handleUpdateStage}
+            />
+          )}
+
+          {activeTab === 'sop' && <SopView />}
+
+          {activeTab === 'peserta' && (
+            <ParticipantsView
+              role={role}
+              scopeText={scopeText}
+              participants={scopedParticipants}
+              accounts={accounts}
+              registrationLock={registrationLock}
+              onOpenRegister={handleOpenRegister}
+              onSelectParticipant={(p) => setSelectedParticipant(p)}
+              onPrintDocument={handlePrintDocument}
+              onAssignAssessor={handleAssignAssessor}
+              onToggleRegistrationClosed={handleToggleRegistrationClosed}
+              onToggleDataFinalized={handleToggleDataFinalized}
+              onDistributeAdminRandom={handleDistributeAdminRandom}
+            />
+          )}
+
+          {activeTab === 'database' && (
+            <MasterDatabaseView
+              currentUser={currentUser}
+              masters={scopedMasterDb.masters}
+              participations={scopedMasterDb.participations}
+              duplicateReports={duplicateReports}
+              auditLogs={auditLogs}
+              batches={visibleBatches}
+              initialBatchFilter={isAdminRole ? databaseBatchFilter : activeBatchId || 'semua'}
+              onVerifyMaster={handleVerifyMaster}
+              onUpdateMaster={handleUpdateMaster}
+              onEnrollParticipation={handleEnrollParticipation}
+              onMergeDuplicate={handleMergeDuplicate}
+              onResolveDuplicate={handleResolveDuplicate}
+              onRescanDuplicates={handleRescanDuplicates}
+              onLogExport={handleLogExport}
+            />
+          )}
+
+          {activeTab === 'rekap' && (
+            <KwarranRecapView
+              role={role}
+              activeUserName={currentUser.nama}
+              activeKwarran={effectiveKwarran}
+              participants={scopedParticipants}
+              customTemplates={interviewTemplates}
+              onApplyInterviewImports={handleApplyInterviewImports}
+              onUploadCustomTemplate={handleUploadCustomTemplate}
+              onResetCustomTemplate={handleResetCustomTemplate}
+            />
+          )}
+
+          {activeTab === 'dokumen' && (
+            <DocumentsView
+              participants={scopedParticipants}
+              initialParticipantId={printTarget?.id}
+              initialDocType={printTarget?.docType}
+              appSettings={appSettings}
+            />
+          )}
+
+          {activeTab === 'pengaturan' && role === 'super_admin' && (
+            <AppSettingsView
+              settings={appSettings}
+              adminName={currentUser.nama}
+              onSave={handleSaveAppSettings}
+              onResetAll={handleResetAppSettings}
+            />
+          )}
+        </main>
+
+        <footer className="no-print px-4 sm:px-6 lg:px-8 pt-4 pb-24 lg:py-4 border-t border-stone-200/80 bg-white/80 text-xs text-stone-500 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+          <span>{appSettings.footerText}</span>
+          <span>Data akun & berkas simulasi tersimpan lokal di peramban Anda.</span>
+        </footer>
+      </div>
+
+      {/* Mobile Bottom Navigation Bar (thumb-friendly, role-aware) */}
+      <nav
+        aria-label="Navigasi bawah seluler"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-stone-200/90 pb-safe shadow-[0_-2px_10px_rgba(28,25,23,0.04)]"
+      >
+        <div className="grid grid-cols-5 h-14">
+          {mobileBottomTabIds.map((tabId) => {
+            const navDef = NAV_ITEMS.find((n) => n.id === tabId);
+            if (!navDef) return null;
+            const Icon = navDef.icon;
+            const active = activeTab === tabId;
+            return (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => handleNavigate(tabId)}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                  active ? 'text-[#231A16]' : 'text-stone-500 hover:text-stone-800'
+                }`}
+              >
+                <span
+                  className={`flex items-center justify-center w-8 h-6 rounded-full transition-colors ${
+                    active ? 'bg-amber-100 text-[#231A16]' : ''
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                </span>
+                <span className="truncate max-w-full px-0.5">{mobileBottomLabel(tabId)}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-stone-500 hover:text-stone-800 cursor-pointer relative"
+            aria-label="Buka menu lainnya"
+          >
+            <span className="flex items-center justify-center w-8 h-6 rounded-full">
+              <Menu className="w-4 h-4" />
+            </span>
+            <span>Menu</span>
+            {(pendingGudepCount > 0 || pendingDuplicateCount > 0) &&
+              (role === 'super_admin' || role === 'admin_kwarcab') && (
+                <span className="absolute top-2 right-[28%] w-2 h-2 rounded-full bg-amber-600" />
+              )}
+          </button>
+        </div>
+      </nav>
+
+      {/* Participant Registration Modal */}
+      {registerOpen && (
+        <RegisterModal
+          currentUser={currentUser}
+          pelantikanDate={pelantikanDate}
+          activeBatch={activeBatch}
+          defaultKwarran={effectiveKwarran}
+          nextSequenceNumber={activeBatchParticipants.length + 1}
+          garudaMasters={garudaMasters}
+          onClose={() => setRegisterOpen(false)}
+          onCreate={handleCreateParticipant}
+        />
+      )}
+
+      {/* Assessment & Workflow Drawer */}
+      {selectedParticipant && (
+        <AssessmentDrawer
+          participant={selectedParticipant}
+          role={role}
+          accounts={accounts}
+          onClose={() => setSelectedParticipant(null)}
+          onUpdate={handleUpdateParticipant}
+          onPrintDocument={handlePrintDocument}
+        />
+      )}
+
+      {/* Confirm Clear Sample Data Modal (Super Admin only) */}
+      {clearSampleModalOpen && role === 'super_admin' && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white border border-stone-200 rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-stone-900">
+                  Kosongkan Semua Data Contoh?
+                </h3>
+                <p className="text-xs text-stone-600 mt-1 leading-relaxed">
+                  Tindakan ini akan menghapus seluruh data peserta simulasi, profil induk contoh (
+                  <span className="font-mono">garudaMaster</span>), riwayat partisipasi contoh (
+                  <span className="font-mono">garudaParticipation</span>), antrean duplikat, serta
+                  seluruh akun contoh selain akun Super Admin yang sedang aktif.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClearSampleModalOpen(false)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-900 hover:bg-stone-100 cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950">
+              Akun Super Admin <strong>{currentUser.username}</strong> tetap dipertahankan agar Anda
+              dapat langsung membuat akun resmi dan menginput data asli.
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setClearSampleModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleClearAllSampleData}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-red-700 text-white hover:bg-red-800 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Ya, Kosongkan Sekarang
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className="no-print fixed bottom-20 lg:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 px-4 py-3 bg-[#231A16] text-white text-xs font-medium shadow-lg border border-white/10 rounded-xl sm:max-w-sm"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
