@@ -1,4 +1,4 @@
-import { ArrowRight, CalendarDays } from 'lucide-react';
+import { ArrowRight, CalendarDays, FileText } from 'lucide-react';
 import {
   canRoleScoreInterviewGolongan,
   DEFAULT_APP_SETTINGS,
@@ -17,6 +17,15 @@ interface DashboardViewProps {
   onNavigate: (tab: NavTab) => void;
   onOpenRegister: () => void;
   onSelectParticipant: (p: Participant) => void;
+  onViewFiles?: (p: Participant) => void;
+}
+
+function countParticipantFiles(p: Participant): number {
+  let total = 0;
+  for (const ev of Object.values(p.adminEvaluations || {})) {
+    total += ev?.uploadedFiles?.length || 0;
+  }
+  return total;
 }
 
 export function DashboardView({
@@ -28,6 +37,7 @@ export function DashboardView({
   onNavigate,
   onOpenRegister,
   onSelectParticipant,
+  onViewFiles,
 }: DashboardViewProps) {
   const roleDef = ROLE_MAP[role];
   const scopedParticipants = participants;
@@ -198,14 +208,23 @@ export function DashboardView({
                 const sopColor = SOP_DATA[p.golongan].headerColor;
                 const statusMeta = STATUS_META[p.status];
                 const lpCode = p.gender === 'Putra' ? 'L' : 'P';
+                const canMonitorFiles =
+                  Boolean(onViewFiles) &&
+                  (role === 'pelatih_pusdik' ||
+                    role === 'admin_kwarcab' ||
+                    role === 'super_admin');
+                const fileCount = canMonitorFiles ? countParticipantFiles(p) : 0;
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    onClick={() => onSelectParticipant(p)}
-                    className="w-full text-left px-4 sm:px-6 py-3.5 sm:py-4 hover:bg-stone-50 active:bg-stone-100 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 cursor-pointer"
+                    className="px-4 sm:px-6 py-3.5 sm:py-4 hover:bg-stone-50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                   >
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-stone-900 truncate">
+                    <button
+                      type="button"
+                      onClick={() => onSelectParticipant(p)}
+                      className="min-w-0 flex-1 text-left cursor-pointer group"
+                    >
+                      <div className="text-sm font-semibold text-stone-900 truncate group-hover:text-amber-950">
                         {p.namaLengkap}
                       </div>
                       <div className="mt-0.5 text-xs text-stone-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -225,14 +244,32 @@ export function DashboardView({
                         <span aria-hidden="true">·</span>
                         <span className="truncate">{p.namaPangkalan}</span>
                       </div>
-                    </div>
-                    <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                    </button>
+                    <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                       <span className={`text-xs font-medium ${statusMeta.textClass}`}>
                         {statusMeta.label}
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-stone-400" />
+                      {canMonitorFiles && onViewFiles && (
+                        <button
+                          type="button"
+                          onClick={() => onViewFiles(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                          title="Buka & periksa semua berkas administrasi"
+                        >
+                          <FileText className="w-3 h-3" />
+                          <span>Berkas ({fileCount})</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onSelectParticipant(p)}
+                        className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
+                        aria-label={`Buka detail ${p.namaLengkap}`}
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

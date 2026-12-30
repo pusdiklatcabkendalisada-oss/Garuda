@@ -513,12 +513,14 @@ export function ParticipantsView({
                       {getPrimaryActionLabel(p)}
                     </button>
                     {onViewFiles &&
-                      (role === 'admin_kwarcab' || role === 'super_admin') && (
+                      (role === 'pelatih_pusdik' ||
+                        role === 'admin_kwarcab' ||
+                        role === 'super_admin') && (
                         <button
                           type="button"
                           onClick={() => onViewFiles(p)}
                           className="min-h-[42px] px-3 py-2 inline-flex items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                          title="Pantau semua berkas yang diunggah"
+                          title="Pantau & buka semua berkas yang diunggah"
                         >
                           <FileText className="w-3.5 h-3.5" />
                           <span>{countParticipantFiles(p)}</span>
@@ -669,7 +671,9 @@ export function ParticipantsView({
                     <td className="py-3 px-4 align-top text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         {onViewFiles &&
-                          (role === 'admin_kwarcab' || role === 'super_admin') && (
+                          (role === 'pelatih_pusdik' ||
+                            role === 'admin_kwarcab' ||
+                            role === 'super_admin') && (
                             <button
                               type="button"
                               onClick={() => onViewFiles(p)}

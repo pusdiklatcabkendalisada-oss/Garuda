@@ -2842,6 +2842,10 @@ export default function App() {
                 setDrawerInitialTab(undefined);
                 setSelectedParticipant(p);
               }}
+              onViewFiles={(p) => {
+                setDrawerInitialTab('admin');
+                setSelectedParticipant(p);
+              }}
             />
           )}
 

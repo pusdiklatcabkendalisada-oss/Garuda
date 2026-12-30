@@ -77,7 +77,14 @@ export function AssessmentDrawer({
     const init: Record<string, boolean> = {};
     for (const item of sop.administrasi) {
       const files = participant.adminEvaluations[item.id]?.uploadedFiles || [];
-      if (files.length > 0 && (role === 'pelatih_pusdik' || initialTab === 'admin' || files.length <= 5)) {
+      if (
+        files.length > 0 &&
+        (role === 'pelatih_pusdik' ||
+          role === 'admin_kwarcab' ||
+          role === 'super_admin' ||
+          initialTab === 'admin' ||
+          files.length <= 5)
+      ) {
         init[item.id] = true;
       }
     }
@@ -95,6 +102,50 @@ export function AssessmentDrawer({
     preview: ResolvedEvidencePreview | null;
   } | null>(null);
   const [adminSummaryNote, setAdminSummaryNote] = useState(participant.adminSummaryNote || '');
+
+  // Keep uploadedFiles metadata synchronized when realtime Firestore updates arrive
+  useEffect(() => {
+    setAdminEvals((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of sop.administrasi) {
+        const incoming = participant.adminEvaluations[item.id];
+        if (!incoming) continue;
+        const curr = next[item.id];
+        const prevFilesJson = JSON.stringify(curr?.uploadedFiles || []);
+        const nextFilesJson = JSON.stringify(incoming.uploadedFiles || []);
+        if (prevFilesJson !== nextFilesJson) {
+          changed = true;
+          next[item.id] = {
+            ...curr,
+            fileUploaded: incoming.fileUploaded,
+            fileName: incoming.fileName,
+            uploadedFiles: incoming.uploadedFiles || [],
+          };
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (
+      role === 'pelatih_pusdik' ||
+      role === 'admin_kwarcab' ||
+      role === 'super_admin' ||
+      initialTab === 'admin'
+    ) {
+      setExpandedFileItems((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const item of sop.administrasi) {
+          const files = participant.adminEvaluations[item.id]?.uploadedFiles || [];
+          if (files.length > 0 && !(item.id in next)) {
+            next[item.id] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [participant.adminEvaluations, sop.administrasi, role, initialTab]);
 
   const totalUploadedFiles = useMemo(
     () =>
@@ -198,6 +249,62 @@ export function AssessmentDrawer({
         adminEvaluations: updatedAdminEvals,
       });
       setUploadNotice(`Berkas "${uf.label}" berhasil diperbarui & tersimpan di server.`);
+    } catch (err) {
+      setUploadNotice(
+        `Gagal mengunggah "${file.name}": ${err instanceof Error ? err.message : 'izin ditolak'}`
+      );
+    } finally {
+      setUploadingSlotId(null);
+    }
+  }
+
+  async function handleUploadLegacyItemFile(
+    itemId: string,
+    itemLabel: string,
+    file: File
+  ) {
+    if (file.size > 5_500_000) {
+      setUploadNotice(`Ukuran "${file.name}" melebihi batas maksimal 5,5 MB.`);
+      return;
+    }
+    const slotId = `${itemId}-file`;
+    setUploadingSlotId(slotId);
+    setUploadNotice(null);
+    try {
+      cacheSessionEvidenceFile(participant.id, slotId, file, itemLabel);
+      const nextMeta: UploadedEvidenceFile = {
+        slotId,
+        label: itemLabel,
+        fileName: file.name,
+        fileSize: file.size,
+        fileType: file.type || 'application/octet-stream',
+        uploadedAt: new Date().toISOString().slice(0, 10),
+        storageFileId: slotIdToFileDocId(slotId),
+        storedInCloud: true,
+      };
+      const fileId = await uploadSingleEvidenceFileToFirestore(participant.id, nextMeta, file);
+      setCloudFileIds((prev) => {
+        const next = new Set(prev);
+        next.add(fileId);
+        next.add(slotId);
+        return next;
+      });
+      const updatedAdminEvals: Record<string, AdminEvaluation> = {
+        ...adminEvals,
+        [itemId]: {
+          ...adminEvals[itemId],
+          fileUploaded: true,
+          fileName: file.name,
+          uploadedFiles: [nextMeta],
+        },
+      };
+      setAdminEvals(updatedAdminEvals);
+      setExpandedFileItems((prev) => ({ ...prev, [itemId]: true }));
+      onUpdate({
+        ...participant,
+        adminEvaluations: updatedAdminEvals,
+      });
+      setUploadNotice(`Berkas "${itemLabel}" berhasil diunggah & siap dibuka online.`);
     } catch (err) {
       setUploadNotice(
         `Gagal mengunggah "${file.name}": ${err instanceof Error ? err.message : 'izin ditolak'}`
@@ -705,6 +812,70 @@ export function AssessmentDrawer({
                                   </div>
                                 );
                               })}
+                            </div>
+                          )}
+
+                          {(!ev.uploadedFiles || ev.uploadedFiles.length === 0) && (
+                            <div className="mt-2 border border-stone-200 bg-stone-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <div className="min-w-0">
+                                <span className="font-mono text-stone-700 break-all">
+                                  {ev.fileName || `${item.materi.toLowerCase().replace(/\s+/g, '_')}.pdf`}
+                                </span>
+                                {cloudStatusLoaded && (
+                                  <span className="ml-2 text-[10px] font-medium text-amber-700">
+                                    · Belum ada file asli di server
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {ev.fileUploaded && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleOpenEvidenceFile({
+                                        slotId: `${item.id}-file`,
+                                        label: item.materi,
+                                        fileName:
+                                          ev.fileName ||
+                                          `${item.materi.toLowerCase().replace(/\s+/g, '_')}.pdf`,
+                                        fileSize: 0,
+                                        fileType: 'application/pdf',
+                                        uploadedAt: participant.tanggalDaftar,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-stone-300 bg-white text-stone-600 hover:bg-stone-100 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    Buka
+                                  </button>
+                                )}
+                                {canReplaceFiles && (
+                                  <label
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer text-[11px] font-semibold"
+                                    title="Unggah file bukti asli ke server"
+                                  >
+                                    <Upload className="w-3 h-3" />
+                                    {uploadingSlotId === `${item.id}-file` ? '...' : 'Unggah'}
+                                    <input
+                                      type="file"
+                                      accept=".pdf,.jpg,.jpeg,.png"
+                                      className="sr-only"
+                                      disabled={uploadingSlotId === `${item.id}-file`}
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (file) {
+                                          void handleUploadLegacyItemFile(
+                                            item.id,
+                                            item.materi,
+                                            file
+                                          );
+                                        }
+                                        e.target.value = '';
+                                      }}
+                                    />
+                                  </label>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
