@@ -81,6 +81,7 @@ import {
   pushMasterToFirestore,
   pushParticipantToFirestore,
   pushParticipationToFirestore,
+  registerParticipantOrderedInFirestore,
   resendFirebaseVerificationEmail,
   signOutFirebase,
   subscribeToRealtimeFirestore,
@@ -277,6 +278,8 @@ export default function App() {
   const [databaseBatchFilter, setDatabaseBatchFilter] = useState<string>('semua');
   const [toast, setToast] = useState<string | null>(null);
   const [fbEmailUnverified, setFbEmailUnverified] = useState(false);
+  const [fbAuthUid, setFbAuthUid] = useState<string | null>(null);
+  const [fbAuthEmailVerified, setFbAuthEmailVerified] = useState(false);
   const [resendingVerify, setResendingVerify] = useState(false);
 
   const activeBatch = batches.find((b) => b.status === 'aktif') || null;
@@ -303,6 +306,15 @@ export default function App() {
     garudaParticipations: new Map(),
     duplicateReports: new Map(),
     auditLogs: new Set(),
+  });
+  const pendingCreateIdsRef = useRef<{
+    participants: Set<string>;
+    masters: Set<string>;
+    participations: Set<string>;
+  }>({
+    participants: new Set(),
+    masters: new Set(),
+    participations: new Set(),
   });
   const hasRemoteNonEmptyRef = useRef<{
     participants: boolean;
@@ -450,22 +462,21 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Subscribe to Cloud Firestore real-time onSnapshot listeners when signed in via Firebase Auth
+  // 1) Track Firebase Auth state & restore profile / claim staff Gmail invites
   useEffect(() => {
-    let unsubFirestore: (() => void) | null = null;
     let cancelled = false;
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
-      if (unsubFirestore) {
-        unsubFirestore();
-        unsubFirestore = null;
-      }
       if (!fbUser) {
+        setFbAuthUid(null);
+        setFbAuthEmailVerified(false);
         setFbEmailUnverified(false);
         return;
       }
+      setFbAuthUid(fbUser.uid);
+      setFbAuthEmailVerified(Boolean(fbUser.emailVerified));
       setFbEmailUnverified(!fbUser.emailVerified && isBootstrappedAdminEmail(fbUser.email));
 
-      // Auto-restore persisted Firebase Auth session (Email/Password or Google)
+      // Auto-restore persisted Firebase Auth session (Google Sign-In)
       void (async () => {
         try {
           let profile = await fetchUserProfileFromFirestore(fbUser.uid);
@@ -508,40 +519,63 @@ export default function App() {
           console.warn('Firestore session restore skipped:', err);
         }
       })();
+    });
 
-      unsubFirestore = subscribeToRealtimeFirestore({
-        onSyncStateSnapshot: (remoteState, hasPendingWrites, fromCache) => {
-          if (hasPendingWrites || fromCache) return;
-          if (remoteState.clearRevision > lastAppliedClearRevRef.current) {
-            applyRemoteClearLocally(remoteState.clearRevision, remoteState.lastClearedByName);
-          }
-        },
-        onParticipantsSnapshot: (remote, hasPendingWrites, fromCache) => {
-          if (hasPendingWrites || fromCache) return;
-          const allowEmpty =
-            hasRemoteNonEmptyRef.current.participants || lastAppliedClearRevRef.current > 0;
-          if (remote.length === 0 && !allowEmpty) return;
-          if (remote.length > 0) hasRemoteNonEmptyRef.current.participants = true;
+    return () => {
+      cancelled = true;
+      unsubAuth();
+    };
+  }, []);
+
+  // 2) Subscribe (and re-subscribe on role/status change) to Cloud Firestore real-time listeners
+  const activeAuthRoleKey =
+    currentUser && fbAuthUid && currentUser.id === fbAuthUid
+      ? `${currentUser.role}:${currentUser.status}`
+      : 'pending';
+
+  useEffect(() => {
+    if (!fbAuthUid || !auth.currentUser || auth.currentUser.uid !== fbAuthUid) {
+      return;
+    }
+
+    const unsubFirestore = subscribeToRealtimeFirestore({
+      onSyncStateSnapshot: (remoteState, hasPendingWrites, fromCache) => {
+        if (hasPendingWrites || fromCache) return;
+        if (remoteState.clearRevision > lastAppliedClearRevRef.current) {
+          applyRemoteClearLocally(remoteState.clearRevision, remoteState.lastClearedByName);
+        }
+      },
+      onParticipantsSnapshot: (remote, hasPendingWrites, fromCache) => {
+        if (hasPendingWrites || fromCache) return;
+        const allowEmpty =
+          hasRemoteNonEmptyRef.current.participants || lastAppliedClearRevRef.current > 0;
+        if (remote.length === 0 && !allowEmpty) return;
+        if (remote.length > 0) hasRemoteNonEmptyRef.current.participants = true;
+
+        const pendingIds = pendingCreateIdsRef.current.participants;
+        setParticipants((prev) => {
+          const remoteIds = new Set(remote.map((p) => p.id));
+          const inFlightLocals = prev.filter((p) => pendingIds.has(p.id) && !remoteIds.has(p.id));
+          const merged = inFlightLocals.length > 0 ? [...inFlightLocals, ...remote] : remote;
 
           prevDocsForFirestoreRef.current.participants = new Map(
-            remote.map((p) => [p.id, JSON.stringify(p)])
+            merged.map((p) => [p.id, JSON.stringify(p)])
           );
-          setParticipants((prev) => {
-            const prevJson = JSON.stringify(prev);
-            const nextJson = JSON.stringify(remote);
-            if (nextJson === prevJson) return prev;
-            skipFirestorePushRef.current.add('participants');
-            setSelectedParticipant((prevSel) =>
-              prevSel ? remote.find((p) => p.id === prevSel.id) || null : null
-            );
-            notifyRemoteUpdate(
-              remote.length < prev.length
-                ? 'Penghapusan data peserta disinkronkan secara realtime.'
-                : 'Data peserta disinkronkan dari Cloud Firestore.'
-            );
-            return remote;
-          });
-        },
+          const prevJson = JSON.stringify(prev);
+          const nextJson = JSON.stringify(merged);
+          if (nextJson === prevJson) return prev;
+          skipFirestorePushRef.current.add('participants');
+          setSelectedParticipant((prevSel) =>
+            prevSel ? merged.find((p) => p.id === prevSel.id) || null : null
+          );
+          notifyRemoteUpdate(
+            merged.length < prev.length
+              ? 'Penghapusan data peserta disinkronkan secara realtime.'
+              : 'Data peserta disinkronkan dari Cloud Firestore.'
+          );
+          return merged;
+        });
+      },
         onUsersSnapshot: (remote, hasPendingWrites, fromCache) => {
           if (hasPendingWrites || fromCache || remote.length === 0) return;
           setAccounts((prev) => {
@@ -638,20 +672,24 @@ export default function App() {
           if (remote.length === 0 && !allowEmpty) return;
           if (remote.length > 0) hasRemoteNonEmptyRef.current.garudaMasters = true;
 
-          prevDocsForFirestoreRef.current.garudaMasters = new Map(
-            remote.map((m) => [m.id, JSON.stringify(m)])
-          );
+          const pendingMasterIds = pendingCreateIdsRef.current.masters;
           setGarudaMasters((prev) => {
+            const remoteIds = new Set(remote.map((m) => m.id));
+            const inFlight = prev.filter((m) => pendingMasterIds.has(m.id) && !remoteIds.has(m.id));
+            const merged = inFlight.length > 0 ? [...inFlight, ...remote] : remote;
+            prevDocsForFirestoreRef.current.garudaMasters = new Map(
+              merged.map((m) => [m.id, JSON.stringify(m)])
+            );
             const prevJson = JSON.stringify(prev);
-            const nextJson = JSON.stringify(remote);
+            const nextJson = JSON.stringify(merged);
             if (nextJson === prevJson) return prev;
             skipFirestorePushRef.current.add('garudaMasters');
             notifyRemoteUpdate(
-              remote.length < prev.length
+              merged.length < prev.length
                 ? 'Penghapusan data Database Induk disinkronkan secara realtime.'
                 : 'Database Induk disinkronkan dari Cloud Firestore.'
             );
-            return remote;
+            return merged;
           });
         },
         onParticipationsSnapshot: (remote, hasPendingWrites, fromCache) => {
@@ -662,33 +700,44 @@ export default function App() {
           if (remote.length === 0 && !allowEmpty) return;
           if (remote.length > 0) hasRemoteNonEmptyRef.current.garudaParticipations = true;
 
-          prevDocsForFirestoreRef.current.garudaParticipations = new Map(
-            remote.map((p) => [p.id, JSON.stringify(p)])
-          );
+          const pendingGpIds = pendingCreateIdsRef.current.participations;
+          const pendingPIds = pendingCreateIdsRef.current.participants;
           setGarudaParticipations((prev) => {
+            const remoteIds = new Set(remote.map((gp) => gp.id));
+            const inFlight = prev.filter((gp) => pendingGpIds.has(gp.id) && !remoteIds.has(gp.id));
+            const merged = inFlight.length > 0 ? [...inFlight, ...remote] : remote;
+            prevDocsForFirestoreRef.current.garudaParticipations = new Map(
+              merged.map((p) => [p.id, JSON.stringify(p)])
+            );
             const prevJson = JSON.stringify(prev);
-            const nextJson = JSON.stringify(remote);
+            const nextJson = JSON.stringify(merged);
             if (nextJson === prevJson) return prev;
             skipFirestorePushRef.current.add('garudaParticipations');
-            const remoteRegSet = new Set(remote.map((p) => p.noRegistrasi));
+            const remoteRegSet = new Set(merged.map((p) => p.noRegistrasi));
             const removedRegs = new Set(
-              prev.filter((gp) => !remoteRegSet.has(gp.noRegistrasi)).map((gp) => gp.noRegistrasi)
+              prev
+                .filter((gp) => !pendingGpIds.has(gp.id) && !remoteRegSet.has(gp.noRegistrasi))
+                .map((gp) => gp.noRegistrasi)
             );
             if (removedRegs.size > 0) {
               setParticipants((prevP) => {
-                const filtered = prevP.filter((item) => !removedRegs.has(item.noRegistrasi));
+                const filtered = prevP.filter(
+                  (item) => pendingPIds.has(item.id) || !removedRegs.has(item.noRegistrasi)
+                );
                 return filtered.length === prevP.length ? prevP : filtered;
               });
               setSelectedParticipant((prevSel) =>
-                prevSel && removedRegs.has(prevSel.noRegistrasi) ? null : prevSel
+                prevSel && !pendingPIds.has(prevSel.id) && removedRegs.has(prevSel.noRegistrasi)
+                  ? null
+                  : prevSel
               );
             }
             notifyRemoteUpdate(
-              remote.length < prev.length
+              merged.length < prev.length
                 ? 'Penghapusan riwayat partisipasi disinkronkan secara realtime.'
                 : 'Riwayat partisipasi disinkronkan dari Cloud Firestore.'
             );
-            return remote;
+            return merged;
           });
         },
         onDuplicateReportsSnapshot: (remote, hasPendingWrites, fromCache) => {
@@ -729,17 +778,17 @@ export default function App() {
           });
         },
         onError: (err) => {
-          console.warn('Firestore realtime listener warning:', err.message);
+          console.error('Firestore realtime listener error:', err);
+          if (err.message.toLowerCase().includes('permission')) {
+            setToast('Sinkronisasi realtime terkendala izin akun. Coba keluar lalu masuk kembali.');
+          }
         },
       });
-    });
 
     return () => {
-      cancelled = true;
-      unsubAuth();
-      if (unsubFirestore) unsubFirestore();
+      unsubFirestore();
     };
-  }, []);
+  }, [fbAuthUid, fbAuthEmailVerified, activeAuthRoleKey]);
 
   function persistAndBroadcast<T>(storageKey: string, slice: SyncSliceKey, value: T) {
     const serialized = JSON.stringify(value);
@@ -817,8 +866,19 @@ export default function App() {
     }
     if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.participants;
+    const pendingIds = pendingCreateIdsRef.current.participants;
     for (const p of participants) {
-      if (prevMap.get(p.id) !== nextMap.get(p.id)) void pushParticipantToFirestore(p);
+      if (pendingIds.has(p.id)) continue;
+      if (prevMap.get(p.id) !== nextMap.get(p.id)) {
+        const isNew = !prevMap.has(p.id);
+        void pushParticipantToFirestore(p, isNew).catch((err) => {
+          setToast(
+            `Gagal menyinkronkan peserta ${p.namaLengkap}: ${
+              err instanceof Error ? err.message : 'izin ditolak'
+            }`
+          );
+        });
+      }
     }
     for (const oldId of prevMap.keys()) {
       if (!nextMap.has(oldId)) void deleteParticipantFromFirestore(oldId);
@@ -857,8 +917,15 @@ export default function App() {
     }
     if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.garudaMasters;
+    const pendingIds = pendingCreateIdsRef.current.masters;
     for (const m of garudaMasters) {
-      if (prevMap.get(m.id) !== nextMap.get(m.id)) void pushMasterToFirestore(m);
+      if (pendingIds.has(m.id)) continue;
+      if (prevMap.get(m.id) !== nextMap.get(m.id)) {
+        const isNew = !prevMap.has(m.id);
+        void pushMasterToFirestore(m, isNew).catch((err) => {
+          console.error('Master sync error:', err);
+        });
+      }
     }
     for (const oldId of prevMap.keys()) {
       if (!nextMap.has(oldId)) void deleteMasterFromFirestore(oldId);
@@ -878,8 +945,15 @@ export default function App() {
     }
     if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.garudaParticipations;
+    const pendingIds = pendingCreateIdsRef.current.participations;
     for (const p of garudaParticipations) {
-      if (prevMap.get(p.id) !== nextMap.get(p.id)) void pushParticipationToFirestore(p);
+      if (pendingIds.has(p.id)) continue;
+      if (prevMap.get(p.id) !== nextMap.get(p.id)) {
+        const isNew = !prevMap.has(p.id);
+        void pushParticipationToFirestore(p, isNew).catch((err) => {
+          console.error('Participation sync error:', err);
+        });
+      }
     }
     for (const oldId of prevMap.keys()) {
       if (!nextMap.has(oldId)) void deleteParticipationFromFirestore(oldId);
@@ -898,7 +972,12 @@ export default function App() {
     if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.duplicateReports;
     for (const r of duplicateReports) {
-      if (prevMap.get(r.id) !== nextMap.get(r.id)) void pushDuplicateReportToFirestore(r);
+      if (prevMap.get(r.id) !== nextMap.get(r.id)) {
+        const isNew = !prevMap.has(r.id);
+        void pushDuplicateReportToFirestore(r, isNew).catch((err) => {
+          console.error('Duplicate report sync error:', err);
+        });
+      }
     }
     for (const oldId of prevMap.keys()) {
       if (!nextMap.has(oldId)) void deleteDuplicateReportFromFirestore(oldId);
@@ -933,7 +1012,16 @@ export default function App() {
     if (!auth.currentUser) return;
     const prevMap = prevDocsForFirestoreRef.current.batches;
     for (const b of batches) {
-      if (prevMap.get(b.id) !== nextMap.get(b.id)) void pushBatchToFirestore(b);
+      if (prevMap.get(b.id) !== nextMap.get(b.id)) {
+        const isNew = !prevMap.has(b.id);
+        void pushBatchToFirestore(b, isNew).catch((err) => {
+          setToast(
+            `Gagal menyinkronkan batch ${b.namaBatch}: ${
+              err instanceof Error ? err.message : 'izin ditolak'
+            }`
+          );
+        });
+      }
     }
     for (const oldId of prevMap.keys()) {
       if (!nextMap.has(oldId)) void deleteBatchFromFirestore(oldId);
@@ -1275,27 +1363,31 @@ export default function App() {
   function handleCreateParticipant(newP: Participant) {
     let targetMasterId = newP.masterId;
     let targetIdInduk = newP.idInduk;
+    let createdMaster: GarudaMaster | null = null;
 
     const batchYear = activeBatch?.tahun ?? new Date().getFullYear();
 
     if (!targetMasterId || !targetIdInduk) {
       targetMasterId = `gm-${Date.now()}`;
       targetIdInduk = generateNextIdInduk(garudaMasters);
-      const createdMaster = createMasterFromParticipant(
+      createdMaster = createMasterFromParticipant(
         newP,
         targetMasterId,
         targetIdInduk,
         currentUser?.nama || 'Operator',
         'perlu_verifikasi'
       );
-      setGarudaMasters((prev) => {
-        const next = [createdMaster, ...prev];
-        const found = detectPotentialDuplicates(next, duplicateReports);
-        if (found.length > 0) {
-          setDuplicateReports((dPrev) => [...found, ...dPrev]);
-        }
-        return next;
-      });
+      pendingCreateIdsRef.current.masters.add(createdMaster.id);
+      prevDocsForFirestoreRef.current.garudaMasters.set(
+        createdMaster.id,
+        JSON.stringify(createdMaster)
+      );
+      const nextMasters = [createdMaster, ...garudaMasters];
+      setGarudaMasters(nextMasters);
+      const found = detectPotentialDuplicates(nextMasters, duplicateReports);
+      if (found.length > 0) {
+        setDuplicateReports((dPrev) => [...found, ...dPrev]);
+      }
       appendAuditLog(
         'CREATE_MASTER',
         'garudaMaster',
@@ -1338,6 +1430,17 @@ export default function App() {
         : undefined
     );
 
+    pendingCreateIdsRef.current.participants.add(enrichedParticipant.id);
+    pendingCreateIdsRef.current.participations.add(newParticipation.id);
+    prevDocsForFirestoreRef.current.participants.set(
+      enrichedParticipant.id,
+      JSON.stringify(enrichedParticipant)
+    );
+    prevDocsForFirestoreRef.current.garudaParticipations.set(
+      newParticipation.id,
+      JSON.stringify(newParticipation)
+    );
+
     setParticipants((prev) => [enrichedParticipant, ...prev]);
     setGarudaParticipations((prev) => [newParticipation, ...prev]);
     appendAuditLog(
@@ -1349,8 +1452,41 @@ export default function App() {
     );
     setRegisterOpen(false);
     setToast(
-      `Peserta ${newP.namaLengkap} terdaftar (${newP.noRegistrasi} · ${targetIdInduk}).`
+      `Peserta ${newP.namaLengkap} terdaftar (${newP.noRegistrasi} · ${targetIdInduk}). Menyinkronkan ke Cloud Firestore...`
     );
+
+    if (auth.currentUser) {
+      void registerParticipantOrderedInFirestore({
+        master: createdMaster,
+        participant: enrichedParticipant,
+        participation: newParticipation,
+      })
+        .then(() => {
+          setToast(
+            `Peserta ${newP.namaLengkap} (${newP.noRegistrasi}) tersimpan & tersinkron realtime ke Kwarran dan Admin.`
+          );
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'izin ditolak atau koneksi terputus';
+          setToast(`Gagal menyinkronkan ${newP.namaLengkap} ke server: ${msg}`);
+        })
+        .finally(() => {
+          pendingCreateIdsRef.current.participants.delete(enrichedParticipant.id);
+          pendingCreateIdsRef.current.participations.delete(newParticipation.id);
+          if (createdMaster) {
+            pendingCreateIdsRef.current.masters.delete(createdMaster.id);
+          }
+        });
+    } else {
+      pendingCreateIdsRef.current.participants.delete(enrichedParticipant.id);
+      pendingCreateIdsRef.current.participations.delete(newParticipation.id);
+      if (createdMaster) {
+        pendingCreateIdsRef.current.masters.delete(createdMaster.id);
+      }
+      setToast(
+        `Peringatan: Akun Google belum terhubung. ${newP.namaLengkap} hanya tersimpan lokal di perangkat ini.`
+      );
+    }
   }
 
   function handleUpdateParticipant(updated: Participant) {

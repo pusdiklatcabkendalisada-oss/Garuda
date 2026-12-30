@@ -692,7 +692,7 @@ service cloud.firestore {
     // 3. Database Induk — Permanent Individual Profiles
     match /garudaMaster/{masterId} {
       allow get: if isValidId(masterId) && isSignedIn() && (
-        isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
+        resource == null || isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
         isAdmin() || isStaffReviewer() || resource.data.ownerUid == request.auth.uid
@@ -739,7 +739,7 @@ service cloud.firestore {
     // 4. Period Participation Records (linked strictly to one existing garudaMaster)
     match /garudaParticipation/{participationId} {
       allow get: if isValidId(participationId) && isSignedIn() && (
-        isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
+        resource == null || isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
         isAdmin() || isStaffReviewer() || resource.data.ownerUid == request.auth.uid
@@ -787,7 +787,7 @@ service cloud.firestore {
     // 5. Duplicate Detection & Manual Verification Reports
     match /duplicateReports/{reportId} {
       allow get: if isValidId(reportId) && isSignedIn() && (
-        isAdmin() || existing().ownerUid == request.auth.uid
+        resource == null || isAdmin() || existing().ownerUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
         isAdmin() || resource.data.ownerUid == request.auth.uid
@@ -858,7 +858,7 @@ service cloud.firestore {
     // 8. Active Participants (realtime cross-device sync)
     match /participants/{participantId} {
       allow get: if isValidId(participantId) && isSignedIn() && (
-        isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
+        resource == null || isAdmin() || isStaffReviewer() || existing().ownerUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
         isAdmin() || isStaffReviewer() || resource.data.ownerUid == request.auth.uid

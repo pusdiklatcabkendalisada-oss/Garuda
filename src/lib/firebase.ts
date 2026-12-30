@@ -207,8 +207,32 @@ export function isFirebaseAuthConnected(): boolean {
 }
 
 function clampStr(val: string | undefined, max: number, fallback = ''): string {
-  const s = (val ?? fallback).trim();
+  const raw = (val ?? '').trim();
+  const s = raw.length > 0 ? raw : fallback.trim();
   return s.length > max ? s.slice(0, max) : s;
+}
+
+function clampMinStr(val: string | undefined, min: number, max: number, fallback: string): string {
+  const s = clampStr(val, max, fallback);
+  if (s.length >= min) return s;
+  const fb = fallback.trim();
+  return fb.length >= min ? fb.slice(0, max) : s.padEnd(min, '0').slice(0, max);
+}
+
+function ensureDateStr(val: string | undefined, fallback?: string): string {
+  const s = (val ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (fallback && /^\d{4}-\d{2}-\d{2}$/.test(fallback)) return fallback;
+  return new Date().toISOString().slice(0, 10);
+}
+
+function isNotFoundFirestoreError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'not-found'
+  );
 }
 
 /**
@@ -809,46 +833,46 @@ export async function createStaffFirebaseAccount(account: UserAccount): Promise<
   }
 }
 
-function buildMasterDocPayload(m: GarudaMaster, uid: string) {
+function buildMasterDocPayload(m: GarudaMaster, uid?: string) {
   return {
     id: clampStr(m.id, 128),
     idInduk: clampStr(m.idInduk, 40),
-    namaLengkap: clampStr(m.namaLengkap, 120),
-    namaNormalized: clampStr(m.namaNormalized, 120),
-    gender: m.gender,
-    tempatLahir: clampStr(m.tempatLahir, 80, 'Bojonegoro'),
-    tanggalLahir: clampStr(m.tanggalLahir, 10),
-    ntaKta: clampStr(m.ntaKta, 40),
-    kwarranAsal: clampStr(m.kwarranAsal, 64),
-    gudepAsalNomor: clampStr(m.gudepAsalNomor, 40),
-    namaPangkalanAsal: clampStr(m.namaPangkalanAsal, 140),
+    namaLengkap: clampMinStr(m.namaLengkap, 2, 120, 'Peserta'),
+    namaNormalized: clampMinStr(m.namaNormalized || m.namaLengkap, 2, 120, 'peserta'),
+    gender: m.gender === 'Putri' ? 'Putri' : 'Putra',
+    tempatLahir: clampMinStr(m.tempatLahir, 2, 80, 'Bojonegoro'),
+    tanggalLahir: ensureDateStr(m.tanggalLahir, '2010-01-01'),
+    ntaKta: clampMinStr(m.ntaKta, 3, 40, '000'),
+    kwarranAsal: clampMinStr(m.kwarranAsal, 2, 64, 'Bojonegoro'),
+    gudepAsalNomor: clampMinStr(m.gudepAsalNomor, 1, 40, '00'),
+    namaPangkalanAsal: clampMinStr(m.namaPangkalanAsal, 2, 140, 'Pangkalan'),
     verificationStatus: m.verificationStatus,
     ...(m.mergedIntoMasterId ? { mergedIntoMasterId: clampStr(m.mergedIntoMasterId, 128) } : {}),
-    ownerUid: uid,
-    createdByName: clampStr(m.createdByName, 120, 'Admin Kwarcab'),
+    ...(uid ? { ownerUid: uid } : {}),
+    createdByName: clampMinStr(m.createdByName, 1, 120, 'Admin Kwarcab'),
     ...(m.verifiedByName ? { verifiedByName: clampStr(m.verifiedByName, 120) } : {}),
     ...(m.verifiedAt ? { verifiedAt: clampStr(m.verifiedAt, 32) } : {}),
     updatedAt: serverTimestamp(),
   };
 }
 
-function buildParticipationDocPayload(p: GarudaParticipation, uid: string) {
+function buildParticipationDocPayload(p: GarudaParticipation, uid?: string) {
   return {
     id: clampStr(p.id, 128),
     masterId: clampStr(p.masterId, 128),
     idInduk: clampStr(p.idInduk, 40),
     tahunSeleksi: p.tahunSeleksi,
-    periodeLabel: clampStr(p.periodeLabel, 64),
+    periodeLabel: clampMinStr(p.periodeLabel, 4, 64, `Periode ${p.tahunSeleksi}`),
     ...(p.batchId ? { batchId: clampStr(p.batchId, 64) } : {}),
     ...(p.batchCode ? { batchCode: clampStr(p.batchCode, 24) } : {}),
     ...(p.batchNumber === 1 || p.batchNumber === 2 ? { batchNumber: p.batchNumber } : {}),
-    noRegistrasi: clampStr(p.noRegistrasi, 40),
+    noRegistrasi: clampMinStr(p.noRegistrasi, 5, 40, `GRD-${p.tahunSeleksi}`),
     golongan: p.golongan,
-    kwarran: clampStr(p.kwarran, 64),
-    gudepNomor: clampStr(p.gudepNomor, 40),
-    namaPangkalan: clampStr(p.namaPangkalan, 140),
-    namaPembina: clampStr(p.namaPembina, 120, '-'),
-    tanggalDaftar: clampStr(p.tanggalDaftar, 10),
+    kwarran: clampMinStr(p.kwarran, 2, 64, 'Bojonegoro'),
+    gudepNomor: clampMinStr(p.gudepNomor, 1, 40, '00'),
+    namaPangkalan: clampMinStr(p.namaPangkalan, 2, 140, 'Pangkalan'),
+    namaPembina: clampMinStr(p.namaPembina, 1, 120, '-'),
+    tanggalDaftar: ensureDateStr(p.tanggalDaftar),
     status: p.status,
     ...(typeof p.interviewAverage === 'number' ? { interviewAverage: p.interviewAverage } : {}),
     ...(p.adminReviewer ? { adminReviewer: clampStr(p.adminReviewer, 120) } : {}),
@@ -857,9 +881,11 @@ function buildParticipationDocPayload(p: GarudaParticipation, uid: string) {
     ...(p.nomorSk ? { nomorSk: clampStr(p.nomorSk, 80) } : {}),
     ...(p.nomorSertifikat ? { nomorSertifikat: clampStr(p.nomorSertifikat, 80) } : {}),
     ...(p.nomorIdPelantikan ? { nomorIdPelantikan: clampStr(p.nomorIdPelantikan, 64) } : {}),
-    ...(p.tanggalPelantikan ? { tanggalPelantikan: clampStr(p.tanggalPelantikan, 10) } : {}),
+    ...(p.tanggalPelantikan && /^\d{4}-\d{2}-\d{2}$/.test(p.tanggalPelantikan)
+      ? { tanggalPelantikan: p.tanggalPelantikan }
+      : {}),
     isArchivedPeriod: Boolean(p.isArchivedPeriod),
-    ownerUid: uid,
+    ...(uid ? { ownerUid: uid } : {}),
     updatedAt: serverTimestamp(),
   };
 }
@@ -885,22 +911,37 @@ function buildBatchDocPayload(sb: SelectionBatch, uid: string) {
   };
 }
 
-export async function pushBatchToFirestore(sb: SelectionBatch): Promise<void> {
+export async function pushBatchToFirestore(
+  sb: SelectionBatch,
+  isNewDoc = false
+): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
+  const ref = doc(db, 'selectionBatches', sb.id);
+  const createPayload = {
+    ...buildBatchDocPayload(sb, uid),
+    createdAt: serverTimestamp(),
+  };
   try {
-    const ref = doc(db, 'selectionBatches', sb.id);
-    const existingSnap = await getDoc(ref);
-    await setDoc(
-      ref,
-      {
-        ...buildBatchDocPayload(sb, existingSnap.exists() ? String(existingSnap.data().ownerUid || uid) : uid),
-        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
-      },
-      { merge: false }
-    );
+    if (isNewDoc) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    const updatePayload: Record<string, unknown> = { ...buildBatchDocPayload(sb, uid) };
+    delete updatePayload.ownerUid;
+    await updateDoc(ref, updatePayload);
   } catch (err) {
-    console.warn('Firestore realtime batch push skipped:', err);
+    if (!isNewDoc && isNotFoundFirestoreError(err)) {
+      try {
+        await setDoc(ref, createPayload);
+        return;
+      } catch (createErr) {
+        console.error('Firestore batch create fallback failed:', createErr);
+        throw createErr;
+      }
+    }
+    console.error('Firestore realtime batch push failed:', err);
+    throw err;
   }
 }
 
@@ -964,7 +1005,7 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
-function buildParticipantDocPayload(p: Participant, ownerUid: string) {
+function buildParticipantDocPayload(p: Participant, ownerUid?: string) {
   return {
     id: clampStr(p.id, 128),
     ...(p.masterId ? { masterId: clampStr(p.masterId, 128) } : {}),
@@ -972,19 +1013,19 @@ function buildParticipantDocPayload(p: Participant, ownerUid: string) {
     ...(p.batchId ? { batchId: clampStr(p.batchId, 64) } : {}),
     ...(p.batchCode ? { batchCode: clampStr(p.batchCode, 24) } : {}),
     ...(p.batchNumber === 1 || p.batchNumber === 2 ? { batchNumber: p.batchNumber } : {}),
-    noRegistrasi: clampStr(p.noRegistrasi, 40),
-    namaLengkap: clampStr(p.namaLengkap, 120),
-    gender: p.gender,
-    tempatLahir: clampStr(p.tempatLahir, 80, 'Bojonegoro'),
-    tanggalLahir: clampStr(p.tanggalLahir, 10),
+    noRegistrasi: clampMinStr(p.noRegistrasi, 1, 40, `GRD-${new Date().getFullYear()}`),
+    namaLengkap: clampMinStr(p.namaLengkap, 1, 120, 'Peserta'),
+    gender: p.gender === 'Putri' ? 'Putri' : 'Putra',
+    tempatLahir: clampMinStr(p.tempatLahir, 2, 80, 'Bojonegoro'),
+    tanggalLahir: ensureDateStr(p.tanggalLahir, '2010-01-01'),
     golongan: p.golongan,
     ntaKta: clampStr(p.ntaKta, 40),
     kwarran: clampStr(p.kwarran, 64),
     gudepNomor: clampStr(p.gudepNomor, 40),
     namaPangkalan: clampStr(p.namaPangkalan, 140),
-    namaPembina: clampStr(p.namaPembina, 120, '-'),
-    noHpPembina: clampStr(p.noHpPembina, 32),
-    tanggalDaftar: clampStr(p.tanggalDaftar, 10),
+    namaPembina: clampMinStr(p.namaPembina, 1, 120, '-'),
+    noHpPembina: clampStr(p.noHpPembina, 32, '-'),
+    tanggalDaftar: ensureDateStr(p.tanggalDaftar),
     ...(p.registeredByAccountId
       ? { registeredByAccountId: clampStr(p.registeredByAccountId, 128) }
       : {}),
@@ -1009,31 +1050,39 @@ function buildParticipantDocPayload(p: Participant, ownerUid: string) {
     ...(p.nomorSertifikat ? { nomorSertifikat: clampStr(p.nomorSertifikat, 80) } : {}),
     ...(p.nomorIdPelantikan ? { nomorIdPelantikan: clampStr(p.nomorIdPelantikan, 64) } : {}),
     ...(p.sesiPelantikan ? { sesiPelantikan: clampStr(p.sesiPelantikan, 64) } : {}),
-    ...(p.tanggalPelantikan ? { tanggalPelantikan: clampStr(p.tanggalPelantikan, 10) } : {}),
-    ownerUid,
+    ...(p.tanggalPelantikan && /^\d{4}-\d{2}-\d{2}$/.test(p.tanggalPelantikan)
+      ? { tanggalPelantikan: p.tanggalPelantikan }
+      : {}),
+    ...(ownerUid ? { ownerUid } : {}),
     updatedAt: serverTimestamp(),
   };
 }
 
-export async function pushParticipantToFirestore(p: Participant): Promise<void> {
+export async function pushParticipantToFirestore(
+  p: Participant,
+  isNewDoc = false
+): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
+  const ref = doc(db, 'participants', p.id);
+  const createPayload = {
+    ...buildParticipantDocPayload(p, uid),
+    createdAt: serverTimestamp(),
+  };
   try {
-    const ref = doc(db, 'participants', p.id);
-    const existingSnap = await getDoc(ref);
-    await setDoc(
-      ref,
-      {
-        ...buildParticipantDocPayload(
-          p,
-          existingSnap.exists() ? String(existingSnap.data().ownerUid || uid) : uid
-        ),
-        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
-      },
-      { merge: false }
-    );
+    if (isNewDoc) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    const updatePayload = buildParticipantDocPayload(p);
+    await updateDoc(ref, updatePayload);
   } catch (err) {
-    console.warn('Firestore realtime participant push skipped:', err);
+    if (!isNewDoc && isNotFoundFirestoreError(err)) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    console.error('Firestore realtime participant push failed:', err);
+    throw err;
   }
 }
 
@@ -1220,69 +1269,127 @@ export async function syncAllAppDataToFirestore(payload: {
   return count;
 }
 
-export async function pushMasterToFirestore(m: GarudaMaster): Promise<void> {
+export async function pushMasterToFirestore(
+  m: GarudaMaster,
+  isNewDoc = false
+): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
+  const ref = doc(db, 'garudaMaster', m.id);
+  const createPayload = {
+    ...buildMasterDocPayload(m, uid),
+    createdAt: serverTimestamp(),
+  };
   try {
-    const ref = doc(db, 'garudaMaster', m.id);
-    const existingSnap = await getDoc(ref);
-    await setDoc(
-      ref,
-      {
-        ...buildMasterDocPayload(m, existingSnap.exists() ? String(existingSnap.data().ownerUid || uid) : uid),
-        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
-      },
-      { merge: false }
-    );
+    if (isNewDoc) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    const updatePayload = buildMasterDocPayload(m);
+    await updateDoc(ref, updatePayload);
   } catch (err) {
-    console.warn('Firestore realtime master push skipped:', err);
+    if (!isNewDoc && isNotFoundFirestoreError(err)) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    console.error('Firestore realtime master push failed:', err);
+    throw err;
   }
 }
 
-export async function pushParticipationToFirestore(p: GarudaParticipation): Promise<void> {
+export async function pushParticipationToFirestore(
+  p: GarudaParticipation,
+  isNewDoc = false
+): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
+  const ref = doc(db, 'garudaParticipation', p.id);
+  const createPayload = {
+    ...buildParticipationDocPayload(p, uid),
+    createdAt: serverTimestamp(),
+  };
   try {
-    const ref = doc(db, 'garudaParticipation', p.id);
-    const existingSnap = await getDoc(ref);
-    await setDoc(
-      ref,
-      {
-        ...buildParticipationDocPayload(p, existingSnap.exists() ? String(existingSnap.data().ownerUid || uid) : uid),
-        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
-      },
-      { merge: false }
-    );
+    if (isNewDoc) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    const updatePayload = buildParticipationDocPayload(p);
+    await updateDoc(ref, updatePayload);
   } catch (err) {
-    console.warn('Firestore realtime participation push skipped:', err);
+    if (!isNewDoc && isNotFoundFirestoreError(err)) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    console.error('Firestore realtime participation push failed:', err);
+    throw err;
   }
 }
 
-export async function pushDuplicateReportToFirestore(r: DuplicateReport): Promise<void> {
+/**
+ * Menulis pendaftaran peserta baru secara berurutan ke Cloud Firestore:
+ * 1) Buat garudaMaster terlebih dahulu (jika profil induk baru) agar rule exists() terpenuhi.
+ * 2) Buat participants & garudaParticipation secara bersamaan setelah master tersimpan di server.
+ */
+export async function registerParticipantOrderedInFirestore(input: {
+  master?: GarudaMaster | null;
+  participant: Participant;
+  participation: GarudaParticipation;
+}): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Akun Google belum terhubung. Silakan masuk ulang agar data tersinkron realtime.');
+  }
+  if (input.master) {
+    await pushMasterToFirestore(input.master, true);
+  }
+  await Promise.all([
+    pushParticipantToFirestore(input.participant, true),
+    pushParticipationToFirestore(input.participation, true),
+  ]);
+}
+
+export async function pushDuplicateReportToFirestore(
+  r: DuplicateReport,
+  isNewDoc = false
+): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
+  const ref = doc(db, 'duplicateReports', r.id);
+  const basePayload = {
+    id: clampStr(r.id, 128),
+    primaryMasterId: clampStr(r.primaryMasterId, 128),
+    candidateMasterId: clampStr(r.candidateMasterId, 128),
+    matchScore: r.matchScore,
+    matchReasons: (r.matchReasons.length > 0 ? r.matchReasons : ['Kemiripan data'])
+      .slice(0, 10)
+      .map((s) => clampStr(s, 120)),
+    status: r.status,
+    ...(r.resolutionNote ? { resolutionNote: clampStr(r.resolutionNote, 300) } : {}),
+    ...(r.resolvedByName ? { resolvedByName: clampStr(r.resolvedByName, 120) } : {}),
+    updatedAt: serverTimestamp(),
+  };
+  const createPayload = {
+    ...basePayload,
+    ownerUid: uid,
+    createdAt: serverTimestamp(),
+  };
   try {
-    const ref = doc(db, 'duplicateReports', r.id);
-    const existingSnap = await getDoc(ref);
-    await setDoc(
-      ref,
-      {
-        id: clampStr(r.id, 128),
-        primaryMasterId: clampStr(r.primaryMasterId, 128),
-        candidateMasterId: clampStr(r.candidateMasterId, 128),
-        matchScore: r.matchScore,
-        matchReasons: r.matchReasons.slice(0, 10).map((s) => clampStr(s, 120)),
-        status: r.status,
-        ...(r.resolutionNote ? { resolutionNote: clampStr(r.resolutionNote, 300) } : {}),
-        ...(r.resolvedByName ? { resolvedByName: clampStr(r.resolvedByName, 120) } : {}),
-        ownerUid: existingSnap.exists() ? String(existingSnap.data().ownerUid || uid) : uid,
-        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: false }
-    );
+    if (isNewDoc) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    await updateDoc(ref, {
+      status: basePayload.status,
+      ...(r.resolutionNote ? { resolutionNote: clampStr(r.resolutionNote, 300) } : {}),
+      ...(r.resolvedByName ? { resolvedByName: clampStr(r.resolvedByName, 120) } : {}),
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
-    console.warn('Firestore realtime duplicate report push skipped:', err);
+    if (!isNewDoc && isNotFoundFirestoreError(err)) {
+      await setDoc(ref, createPayload);
+      return;
+    }
+    console.error('Firestore realtime duplicate report push failed:', err);
+    throw err;
   }
 }
 
