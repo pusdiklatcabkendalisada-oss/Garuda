@@ -3,7 +3,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Eye,
+  ExternalLink,
   FileText,
   Printer,
   Save,
@@ -773,22 +773,23 @@ export function AssessmentDrawer({
                                       )}
                                     </button>
 
-                                    <div className="flex items-center gap-1.5 shrink-0">
+                                    <div className="flex items-center gap-2 shrink-0">
                                       <button
                                         type="button"
                                         onClick={() => void handleOpenEvidenceFile(uf)}
-                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                                        className={`inline-flex items-center gap-1 underline font-semibold cursor-pointer text-[11px] whitespace-nowrap ${
                                           isAvailable
-                                            ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                                            : 'border-stone-300 bg-white text-stone-600 hover:bg-stone-100'
+                                            ? 'text-amber-800 hover:text-amber-950'
+                                            : 'text-stone-600 hover:text-stone-900'
                                         }`}
+                                        title="Buka & tampilkan isi file"
                                       >
-                                        <Eye className="w-3 h-3" />
-                                        Buka
+                                        <span>Buka</span>
+                                        <ExternalLink className="w-3 h-3" />
                                       </button>
                                       {canReplaceFiles && (
                                         <label
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-stone-300 bg-white text-stone-700 hover:bg-stone-100 cursor-pointer text-[11px] font-medium"
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-stone-300 bg-white text-stone-700 hover:bg-stone-100 cursor-pointer text-[11px] font-medium"
                                           title="Unggah / ganti file asli ke server"
                                         >
                                           <Upload className="w-3 h-3" />
@@ -843,10 +844,11 @@ export function AssessmentDrawer({
                                         uploadedAt: participant.tanggalDaftar,
                                       })
                                     }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-stone-300 bg-white text-stone-600 hover:bg-stone-100 text-[11px] font-semibold cursor-pointer"
+                                    className="inline-flex items-center gap-1 underline font-semibold text-amber-800 hover:text-amber-950 text-[11px] cursor-pointer whitespace-nowrap"
+                                    title="Buka & tampilkan isi file"
                                   >
-                                    <Eye className="w-3 h-3" />
-                                    Buka
+                                    <span>Buka</span>
+                                    <ExternalLink className="w-3 h-3" />
                                   </button>
                                 )}
                                 {canReplaceFiles && (
