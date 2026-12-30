@@ -40,16 +40,18 @@ import { EvidencePreviewModal } from './EvidencePreviewModal';
 interface AssessmentDrawerProps {
   participant: Participant;
   role: UserRole;
+  currentUserName?: string;
   accounts: UserAccount[];
   initialTab?: 'admin' | 'wawancara' | 'pelantikan';
   onClose: () => void;
-  onUpdate: (updated: Participant) => void;
+  onUpdate: (updated: Participant) => Promise<void> | void;
   onPrintDocument: (p: Participant, docType: 'kartu' | 'id' | 'sertifikat') => void;
 }
 
 export function AssessmentDrawer({
   participant,
   role,
+  currentUserName,
   accounts,
   initialTab,
   onClose,
@@ -94,6 +96,9 @@ export function AssessmentDrawer({
   const [cloudStatusLoaded, setCloudStatusLoaded] = useState(false);
   const [uploadingSlotId, setUploadingSlotId] = useState<string | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [savingDecision, setSavingDecision] = useState(false);
+  const [savingActionLabel, setSavingActionLabel] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{
     title: string;
     subtitle: string;
@@ -244,7 +249,7 @@ export function AssessmentDrawer({
         },
       };
       setAdminEvals(updatedAdminEvals);
-      onUpdate({
+      await onUpdate({
         ...participant,
         adminEvaluations: updatedAdminEvals,
       });
@@ -300,7 +305,7 @@ export function AssessmentDrawer({
       };
       setAdminEvals(updatedAdminEvals);
       setExpandedFileItems((prev) => ({ ...prev, [itemId]: true }));
-      onUpdate({
+      await onUpdate({
         ...participant,
         adminEvaluations: updatedAdminEvals,
       });
@@ -384,19 +389,40 @@ export function AssessmentDrawer({
       ? Number((scoreValues.reduce((a, b) => a + b, 0) / scoreValues.length).toFixed(1))
       : undefined;
 
+  async function runSave(actionKey: string, payload: Participant) {
+    if (savingDecision) return;
+    setSavingDecision(true);
+    setSavingActionLabel(actionKey);
+    setSaveError(null);
+    try {
+      await onUpdate(payload);
+      onClose();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan perubahan ke Cloud Firestore. Silakan coba lagi.'
+      );
+    } finally {
+      setSavingDecision(false);
+      setSavingActionLabel(null);
+    }
+  }
+
   function saveAdminDecision(nextStatus: Participant['status']) {
-    onUpdate({
+    const reviewerLabel =
+      currentUserName?.trim() ||
+      (role === 'pelatih_pusdik'
+        ? 'Pelatih Pusdik'
+        : 'Tim Seleksi Kwarcab Bojonegoro');
+    void runSave(nextStatus, {
       ...participant,
       status: nextStatus,
       adminEvaluations: adminEvals,
-      adminReviewer:
-        role === 'pelatih_pusdik'
-          ? 'Kak Drs. Hendro Wibowo (Pusdik)'
-          : 'Tim Seleksi Kwarcab Bojonegoro',
+      adminReviewer: reviewerLabel,
       adminReviewDate: new Date().toISOString().slice(0, 10),
       adminSummaryNote: adminSummaryNote.trim(),
     });
-    onClose();
   }
 
   function saveKlarifikasi() {
@@ -412,30 +438,30 @@ export function AssessmentDrawer({
         };
       }
     }
-    onUpdate({
+    void runSave('terdaftar', {
       ...participant,
       status: 'terdaftar',
       adminEvaluations: fixed,
       klarifikasiNote: klarifikasiNote.trim() || 'Berkas perbaikan telah diunggah ulang oleh Gudep.',
     });
-    onClose();
   }
 
   function saveInterviewDecision(nextStatus: Participant['status']) {
-    onUpdate({
+    const reviewerLabel =
+      currentUserName?.trim() ||
+      (role === 'kwarran'
+        ? `Tim Penguji Kwarran ${participant.kwarran}`
+        : 'Tim Penguji Kwarcab Bojonegoro');
+    void runSave(nextStatus, {
       ...participant,
       status: nextStatus,
       interviewEvaluations: interviewEvals,
       interviewAverage: avgScore,
-      interviewReviewer:
-        role === 'kwarran'
-          ? `Tim Penguji Kwarran ${participant.kwarran}`
-          : 'Tim Penguji Kwarcab Bojonegoro',
+      interviewReviewer: reviewerLabel,
       interviewReviewDate: new Date().toISOString().slice(0, 10),
       interviewSummaryNote: interviewSummaryNote.trim(),
       gelarKaryaJudul: gelarKaryaJudul.trim(),
     });
-    onClose();
   }
 
   function validateForPelantikan() {
@@ -448,7 +474,7 @@ export function AssessmentDrawer({
             ? 'T'
             : 'D';
     const seq = participant.noRegistrasi.split('-').pop() || '001';
-    onUpdate({
+    void runSave('tervalidasi_pelantikan', {
       ...participant,
       status: 'tervalidasi_pelantikan',
       nomorSk: participant.nomorSk || 'SK/014/KWC-BJN/IV/2026',
@@ -457,7 +483,6 @@ export function AssessmentDrawer({
       tanggalPelantikan,
       gelarKaryaJudul: gelarKaryaJudul.trim() || participant.gelarKaryaJudul,
     });
-    onClose();
   }
 
   function confirmInauguration() {
@@ -470,7 +495,7 @@ export function AssessmentDrawer({
             ? 'T'
             : 'D';
     const seq = participant.noRegistrasi.split('-').pop() || '001';
-    onUpdate({
+    void runSave('dilantik', {
       ...participant,
       status: 'dilantik',
       nomorSk: participant.nomorSk || 'SK/014/KWC-BJN/IV/2026',
@@ -480,7 +505,6 @@ export function AssessmentDrawer({
       sesiPelantikan: sesiPelantikan.trim(),
       tanggalPelantikan,
     });
-    onClose();
   }
 
   return (
@@ -594,12 +618,19 @@ export function AssessmentDrawer({
                     ? participant.assignedAdminAssessorId || ''
                     : ''
                 }
-                onChange={(e) =>
-                  onUpdate({
-                    ...participant,
-                    assignedAdminAssessorId: e.target.value || undefined,
-                  })
-                }
+                onChange={(e) => {
+                  setSaveError(null);
+                  void Promise.resolve(
+                    onUpdate({
+                      ...participant,
+                      assignedAdminAssessorId: e.target.value || undefined,
+                    })
+                  ).catch((err) => {
+                    setSaveError(
+                      err instanceof Error ? err.message : 'Gagal memperbarui penilai.'
+                    );
+                  });
+                }}
                 className="w-full px-2.5 py-1.5 text-xs border border-stone-300 bg-white text-stone-800"
               >
                 <option value="">
@@ -671,18 +702,28 @@ export function AssessmentDrawer({
                     className="w-full px-3 py-2 text-xs border border-amber-300 bg-white"
                   />
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={saveKlarifikasi}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    Kirim Ulang Perbaikan Berkas
+                    {savingActionLabel === 'terdaftar'
+                      ? 'Menyimpan...'
+                      : 'Kirim Ulang Perbaikan Berkas'}
                   </button>
                 </div>
               )}
 
               <div className="border border-stone-200 divide-y divide-stone-200">
                 {sop.administrasi.map((item) => {
-                  const ev = adminEvals[item.id];
+                  const ev: AdminEvaluation = adminEvals[item.id] || {
+                    status: 'belum',
+                    catatan: '',
+                    fileUploaded: false,
+                    fileName: '',
+                    uploadedFiles: [],
+                  };
                   return (
                     <div key={item.id} className="p-4 space-y-2.5 text-xs">
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
@@ -890,7 +931,7 @@ export function AssessmentDrawer({
                               setAdminEvals((prev) => ({
                                 ...prev,
                                 [item.id]: {
-                                  ...ev,
+                                  ...(prev[item.id] || ev),
                                   status: e.target.value as AdminItemResult,
                                 },
                               }))
@@ -912,7 +953,7 @@ export function AssessmentDrawer({
                           onChange={(e) =>
                             setAdminEvals((prev) => ({
                               ...prev,
-                              [item.id]: { ...ev, catatan: e.target.value },
+                              [item.id]: { ...(prev[item.id] || ev), catatan: e.target.value },
                             }))
                           }
                           placeholder="Catatan verifikator Pelatih Pusdik..."
@@ -951,25 +992,46 @@ export function AssessmentDrawer({
                 </div>
               )}
 
+              {saveError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 text-xs bg-red-50 border border-red-200 text-red-900 leading-relaxed"
+                >
+                  <strong>Gagal menyimpan:</strong> {saveError}
+                </div>
+              )}
+
               {canScoreAdmin && (
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-stone-200">
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={() => saveAdminDecision('tidak_lolos_admin')}
-                    className="px-3.5 py-2 text-xs font-medium border border-red-200 text-red-800 bg-red-50 hover:bg-red-100 cursor-pointer"
+                    className="px-3.5 py-2 text-xs font-medium border border-red-200 text-red-800 bg-red-50 hover:bg-red-100 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    Belum Lolos Admin
+                    {savingActionLabel === 'tidak_lolos_admin'
+                      ? 'Menyimpan...'
+                      : 'Belum Lolos Admin'}
                   </button>
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={() => saveAdminDecision('revisi_klarifikasi')}
-                    className="px-3.5 py-2 text-xs font-medium border border-amber-300 text-amber-900 bg-amber-50 hover:bg-amber-100 cursor-pointer"
+                    className="px-3.5 py-2 text-xs font-medium border border-amber-300 text-amber-900 bg-amber-50 hover:bg-amber-100 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    Minta Klarifikasi / Revisi
+                    {savingActionLabel === 'revisi_klarifikasi'
+                      ? 'Menyimpan...'
+                      : 'Minta Klarifikasi / Revisi'}
                   </button>
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={() => saveAdminDecision('lolos_administrasi')}
-                    className="px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer"
+                    className="px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    Tetapkan Lolos Administrasi
+                    {savingActionLabel === 'lolos_administrasi'
+                      ? 'Menyimpan...'
+                      : 'Tetapkan Lolos Administrasi'}
                   </button>
                 </div>
               )}
@@ -1031,7 +1093,7 @@ export function AssessmentDrawer({
                               const num = raw === '' ? null : Math.max(0, Math.min(100, Number(raw)));
                               setInterviewEvals((prev) => ({
                                 ...prev,
-                                [item.id]: { ...ev, score: num },
+                                [item.id]: { ...(prev[item.id] || ev), score: num },
                               }));
                             }}
                             className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums border border-stone-300 bg-white disabled:bg-stone-50"
@@ -1046,7 +1108,7 @@ export function AssessmentDrawer({
                           onChange={(e) =>
                             setInterviewEvals((prev) => ({
                               ...prev,
-                              [item.id]: { ...ev, catatan: e.target.value },
+                              [item.id]: { ...(prev[item.id] || ev), catatan: e.target.value },
                             }))
                           }
                           placeholder="Catatan penilaian penguji wawancara..."
@@ -1092,19 +1154,36 @@ export function AssessmentDrawer({
                 </label>
               </div>
 
+              {saveError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 text-xs bg-red-50 border border-red-200 text-red-900 leading-relaxed"
+                >
+                  <strong>Gagal menyimpan:</strong> {saveError}
+                </div>
+              )}
+
               {canScoreInterview && (
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-stone-200">
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={() => saveInterviewDecision('belum_lulus_wawancara')}
-                    className="px-3.5 py-2 text-xs font-medium border border-red-200 text-red-800 bg-red-50 hover:bg-red-100 cursor-pointer"
+                    className="px-3.5 py-2 text-xs font-medium border border-red-200 text-red-800 bg-red-50 hover:bg-red-100 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    Belum Lulus Wawancara
+                    {savingActionLabel === 'belum_lulus_wawancara'
+                      ? 'Menyimpan...'
+                      : 'Belum Lulus Wawancara'}
                   </button>
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={() => saveInterviewDecision('lulus_garuda')}
-                    className="px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer"
+                    className="px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    Tetapkan Lulus Pramuka Garuda
+                    {savingActionLabel === 'lulus_garuda'
+                      ? 'Menyimpan...'
+                      : 'Tetapkan Lulus Pramuka Garuda'}
                   </button>
                 </div>
               )}
@@ -1163,20 +1242,37 @@ export function AssessmentDrawer({
                 </label>
               </div>
 
+              {saveError && (
+                <div
+                  role="alert"
+                  className="px-3.5 py-2.5 text-xs bg-red-50 border border-red-200 text-red-900 leading-relaxed"
+                >
+                  <strong>Gagal menyimpan:</strong> {saveError}
+                </div>
+              )}
+
               {canValidateAndInaugurate && (
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-stone-200">
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={validateForPelantikan}
-                    className="px-4 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-900 hover:bg-stone-50 cursor-pointer"
+                    className="px-4 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-900 hover:bg-stone-50 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    Validasi & Terbitkan ID Pelantikan
+                    {savingActionLabel === 'tervalidasi_pelantikan'
+                      ? 'Menyimpan...'
+                      : 'Validasi & Terbitkan ID Pelantikan'}
                   </button>
                   <button
+                    type="button"
+                    disabled={savingDecision}
                     onClick={confirmInauguration}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Konfirmasi Dilantik & Terbitkan E-Sertifikat
+                    {savingActionLabel === 'dilantik'
+                      ? 'Menyimpan...'
+                      : 'Konfirmasi Dilantik & Terbitkan E-Sertifikat'}
                   </button>
                 </div>
               )}

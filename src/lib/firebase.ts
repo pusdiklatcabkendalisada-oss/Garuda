@@ -874,7 +874,9 @@ function buildParticipationDocPayload(p: GarudaParticipation, uid?: string) {
     namaPembina: clampMinStr(p.namaPembina, 1, 120, '-'),
     tanggalDaftar: ensureDateStr(p.tanggalDaftar),
     status: p.status,
-    ...(typeof p.interviewAverage === 'number' ? { interviewAverage: p.interviewAverage } : {}),
+    ...(typeof p.interviewAverage === 'number' && Number.isFinite(p.interviewAverage)
+      ? { interviewAverage: p.interviewAverage }
+      : {}),
     ...(p.adminReviewer ? { adminReviewer: clampStr(p.adminReviewer, 120) } : {}),
     ...(p.interviewReviewer ? { interviewReviewer: clampStr(p.interviewReviewer, 120) } : {}),
     ...(p.gelarKaryaJudul ? { gelarKaryaJudul: clampStr(p.gelarKaryaJudul, 200) } : {}),
@@ -1043,7 +1045,9 @@ function buildParticipantDocPayload(p: Participant, ownerUid?: string) {
     ...(p.interviewSummaryNote
       ? { interviewSummaryNote: clampStr(p.interviewSummaryNote, 500) }
       : {}),
-    ...(typeof p.interviewAverage === 'number' ? { interviewAverage: p.interviewAverage } : {}),
+    ...(typeof p.interviewAverage === 'number' && Number.isFinite(p.interviewAverage)
+      ? { interviewAverage: p.interviewAverage }
+      : {}),
     ...(p.klarifikasiNote ? { klarifikasiNote: clampStr(p.klarifikasiNote, 500) } : {}),
     ...(p.gelarKaryaJudul ? { gelarKaryaJudul: clampStr(p.gelarKaryaJudul, 200) } : {}),
     ...(p.nomorSk ? { nomorSk: clampStr(p.nomorSk, 80) } : {}),

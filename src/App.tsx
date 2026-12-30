@@ -58,7 +58,7 @@ import {
 } from './data/roleConfig';
 import { INITIAL_ACCOUNTS } from './data/seedAccounts';
 import { INITIAL_PARTICIPANTS } from './data/seedData';
-import { INITIAL_SCHEDULE_STAGES } from './data/sopData';
+import { INITIAL_SCHEDULE_STAGES, STATUS_META } from './data/sopData';
 import type { ParsedInterviewRow } from './lib/interviewExcel';
 import {
   auth,
@@ -325,6 +325,24 @@ export default function App() {
     masters: new Set(),
     participations: new Set(),
   });
+  const inFlightUpdateIdsRef = useRef<{
+    participants: Set<string>;
+    participations: Set<string>;
+  }>({
+    participants: new Set(),
+    participations: new Set(),
+  });
+  const lastRemoteDocsRef = useRef<{
+    participants: Map<string, string>;
+    garudaParticipations: Map<string, string>;
+  }>({
+    participants: new Map(),
+    garudaParticipations: new Map(),
+  });
+  const garudaParticipationsRef = useRef<GarudaParticipation[]>(garudaParticipations);
+  garudaParticipationsRef.current = garudaParticipations;
+  const participantsRef = useRef<Participant[]>(participants);
+  participantsRef.current = participants;
   const hasRemoteNonEmptyRef = useRef<{
     participants: boolean;
     batches: boolean;
@@ -561,19 +579,24 @@ export default function App() {
         if (remote.length === 0 && !allowEmpty) return;
         if (remote.length > 0) hasRemoteNonEmptyRef.current.participants = true;
 
+        lastRemoteDocsRef.current.participants = new Map(
+          remote.map((p) => [p.id, JSON.stringify(p)])
+        );
         const pendingIds = pendingCreateIdsRef.current.participants;
+        const updatingIds = inFlightUpdateIdsRef.current.participants;
         setParticipants((prev) => {
+          const prevById = new Map(prev.map((p) => [p.id, p]));
           const remoteIds = new Set(remote.map((p) => p.id));
-          const inFlightLocals = prev.filter((p) => pendingIds.has(p.id) && !remoteIds.has(p.id));
-          const merged = inFlightLocals.length > 0 ? [...inFlightLocals, ...remote] : remote;
-
-          prevDocsForFirestoreRef.current.participants = new Map(
-            merged.map((p) => [p.id, JSON.stringify(p)])
+          const inFlightCreates = prev.filter((p) => pendingIds.has(p.id) && !remoteIds.has(p.id));
+          const mergedRemote = remote.map((r) =>
+            updatingIds.has(r.id) ? prevById.get(r.id) || r : r
           );
+          const merged = inFlightCreates.length > 0 ? [...inFlightCreates, ...mergedRemote] : mergedRemote;
+
           const prevJson = JSON.stringify(prev);
           const nextJson = JSON.stringify(merged);
           if (nextJson === prevJson) return prev;
-          skipFirestorePushRef.current.add('participants');
+
           setSelectedParticipant((prevSel) =>
             prevSel ? merged.find((p) => p.id === prevSel.id) || null : null
           );
@@ -709,19 +732,29 @@ export default function App() {
           if (remote.length === 0 && !allowEmpty) return;
           if (remote.length > 0) hasRemoteNonEmptyRef.current.garudaParticipations = true;
 
+          lastRemoteDocsRef.current.garudaParticipations = new Map(
+            remote.map((p) => [p.id, JSON.stringify(p)])
+          );
           const pendingGpIds = pendingCreateIdsRef.current.participations;
+          const updatingGpIds = inFlightUpdateIdsRef.current.participations;
           const pendingPIds = pendingCreateIdsRef.current.participants;
+          const updatingPIds = inFlightUpdateIdsRef.current.participants;
           setGarudaParticipations((prev) => {
+            const prevById = new Map(prev.map((gp) => [gp.id, gp]));
             const remoteIds = new Set(remote.map((gp) => gp.id));
-            const inFlight = prev.filter((gp) => pendingGpIds.has(gp.id) && !remoteIds.has(gp.id));
-            const merged = inFlight.length > 0 ? [...inFlight, ...remote] : remote;
-            prevDocsForFirestoreRef.current.garudaParticipations = new Map(
-              merged.map((p) => [p.id, JSON.stringify(p)])
+            const inFlightCreates = prev.filter(
+              (gp) => pendingGpIds.has(gp.id) && !remoteIds.has(gp.id)
             );
+            const mergedRemote = remote.map((r) =>
+              updatingGpIds.has(r.id) ? prevById.get(r.id) || r : r
+            );
+            const merged =
+              inFlightCreates.length > 0 ? [...inFlightCreates, ...mergedRemote] : mergedRemote;
+
             const prevJson = JSON.stringify(prev);
             const nextJson = JSON.stringify(merged);
             if (nextJson === prevJson) return prev;
-            skipFirestorePushRef.current.add('garudaParticipations');
+
             const remoteRegSet = new Set(merged.map((p) => p.noRegistrasi));
             const removedRegs = new Set(
               prev
@@ -731,12 +764,18 @@ export default function App() {
             if (removedRegs.size > 0) {
               setParticipants((prevP) => {
                 const filtered = prevP.filter(
-                  (item) => pendingPIds.has(item.id) || !removedRegs.has(item.noRegistrasi)
+                  (item) =>
+                    pendingPIds.has(item.id) ||
+                    updatingPIds.has(item.id) ||
+                    !removedRegs.has(item.noRegistrasi)
                 );
                 return filtered.length === prevP.length ? prevP : filtered;
               });
               setSelectedParticipant((prevSel) =>
-                prevSel && !pendingPIds.has(prevSel.id) && removedRegs.has(prevSel.noRegistrasi)
+                prevSel &&
+                !pendingPIds.has(prevSel.id) &&
+                !updatingPIds.has(prevSel.id) &&
+                removedRegs.has(prevSel.noRegistrasi)
                   ? null
                   : prevSel
               );
@@ -873,13 +912,19 @@ export default function App() {
       prevDocsForFirestoreRef.current.participants = nextMap;
       return;
     }
-    if (!auth.currentUser) return;
+    if (!auth.currentUser) {
+      prevDocsForFirestoreRef.current.participants = nextMap;
+      return;
+    }
     const prevMap = prevDocsForFirestoreRef.current.participants;
+    const remoteMap = lastRemoteDocsRef.current.participants;
     const pendingIds = pendingCreateIdsRef.current.participants;
+    const updatingIds = inFlightUpdateIdsRef.current.participants;
     for (const p of participants) {
-      if (pendingIds.has(p.id)) continue;
-      if (prevMap.get(p.id) !== nextMap.get(p.id)) {
-        const isNew = !prevMap.has(p.id);
+      if (pendingIds.has(p.id) || updatingIds.has(p.id)) continue;
+      const serialized = nextMap.get(p.id);
+      if (prevMap.get(p.id) !== serialized && remoteMap.get(p.id) !== serialized) {
+        const isNew = !prevMap.has(p.id) && !remoteMap.has(p.id);
         void pushParticipantToFirestore(p, isNew).catch((err) => {
           setToast(
             `Gagal menyinkronkan peserta ${p.namaLengkap}: ${
@@ -890,7 +935,11 @@ export default function App() {
       }
     }
     for (const oldId of prevMap.keys()) {
-      if (!nextMap.has(oldId)) void deleteParticipantFromFirestore(oldId);
+      if (!nextMap.has(oldId)) {
+        if (remoteMap.size === 0 || remoteMap.has(oldId)) {
+          void deleteParticipantFromFirestore(oldId);
+        }
+      }
     }
     prevDocsForFirestoreRef.current.participants = nextMap;
   }, [participants]);
@@ -952,20 +1001,30 @@ export default function App() {
       prevDocsForFirestoreRef.current.garudaParticipations = nextMap;
       return;
     }
-    if (!auth.currentUser) return;
+    if (!auth.currentUser) {
+      prevDocsForFirestoreRef.current.garudaParticipations = nextMap;
+      return;
+    }
     const prevMap = prevDocsForFirestoreRef.current.garudaParticipations;
+    const remoteMap = lastRemoteDocsRef.current.garudaParticipations;
     const pendingIds = pendingCreateIdsRef.current.participations;
+    const updatingIds = inFlightUpdateIdsRef.current.participations;
     for (const p of garudaParticipations) {
-      if (pendingIds.has(p.id)) continue;
-      if (prevMap.get(p.id) !== nextMap.get(p.id)) {
-        const isNew = !prevMap.has(p.id);
+      if (pendingIds.has(p.id) || updatingIds.has(p.id)) continue;
+      const serialized = nextMap.get(p.id);
+      if (prevMap.get(p.id) !== serialized && remoteMap.get(p.id) !== serialized) {
+        const isNew = !prevMap.has(p.id) && !remoteMap.has(p.id);
         void pushParticipationToFirestore(p, isNew).catch((err) => {
           console.error('Participation sync error:', err);
         });
       }
     }
     for (const oldId of prevMap.keys()) {
-      if (!nextMap.has(oldId)) void deleteParticipationFromFirestore(oldId);
+      if (!nextMap.has(oldId)) {
+        if (remoteMap.size === 0 || remoteMap.has(oldId)) {
+          void deleteParticipationFromFirestore(oldId);
+        }
+      }
     }
     prevDocsForFirestoreRef.current.garudaParticipations = nextMap;
   }, [garudaParticipations]);
@@ -1040,7 +1099,9 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3600);
+    const isErrorOrWarning =
+      /gagal|peringatan|ditolak|belum terhubung/i.test(toast);
+    const t = window.setTimeout(() => setToast(null), isErrorOrWarning ? 7500 : 3600);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -1573,48 +1634,138 @@ export default function App() {
     }
   }
 
-  function handleUpdateParticipant(updated: Participant) {
-    setParticipants((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    setSelectedParticipant((prev) => (prev && prev.id === updated.id ? updated : prev));
-    // Sync active 2026 participation record without overwriting archived periods
-    setGarudaParticipations((prev) =>
-      prev.map((gp) =>
+  async function handleUpdateParticipant(updated: Participant): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const prevParticipant =
+      participantsRef.current.find((p) => p.id === updated.id) || null;
+    const prevParticipantJson = prevDocsForFirestoreRef.current.participants.get(updated.id);
+
+    const matchedParticipations = garudaParticipationsRef.current.filter(
+      (gp) =>
         gp.isArchivedPeriod === false &&
         (gp.sourceParticipantId === updated.id || gp.noRegistrasi === updated.noRegistrasi)
-          ? {
-              ...gp,
-              golongan: updated.golongan,
-              kwarran: updated.kwarran,
-              gudepNomor: updated.gudepNomor,
-              namaPangkalan: updated.namaPangkalan,
-              status: updated.status,
-              adminReviewer: updated.adminReviewer,
-              adminReviewDate: updated.adminReviewDate,
-              adminSummaryNote: updated.adminSummaryNote,
-              interviewReviewer: updated.interviewReviewer,
-              interviewReviewDate: updated.interviewReviewDate,
-              interviewSummaryNote: updated.interviewSummaryNote,
-              interviewAverage: updated.interviewAverage,
-              gelarKaryaJudul: updated.gelarKaryaJudul,
-              nomorSk: updated.nomorSk,
-              nomorSertifikat: updated.nomorSertifikat,
-              nomorIdPelantikan: updated.nomorIdPelantikan,
-              sesiPelantikan: updated.sesiPelantikan,
-              tanggalPelantikan: updated.tanggalPelantikan,
-              assignedAdminAssessorId: updated.assignedAdminAssessorId,
-              updatedAt: new Date().toISOString(),
-            }
-          : gp
-      )
     );
-    appendAuditLog(
-      'UPDATE_PARTICIPATION',
-      'garudaParticipation',
-      updated.noRegistrasi,
-      `Pembaruan status/penilaian ${updated.namaLengkap} (${updated.noRegistrasi}) menjadi "${updated.status}".`,
-      2026
-    );
-    setToast(`Perubahan untuk ${updated.namaLengkap} berhasil disimpan.`);
+    const updatedParticipations: GarudaParticipation[] = matchedParticipations.map((gp) => ({
+      ...gp,
+      golongan: updated.golongan,
+      kwarran: updated.kwarran,
+      gudepNomor: updated.gudepNomor,
+      namaPangkalan: updated.namaPangkalan,
+      status: updated.status,
+      adminReviewer: updated.adminReviewer,
+      adminReviewDate: updated.adminReviewDate,
+      adminSummaryNote: updated.adminSummaryNote,
+      interviewReviewer: updated.interviewReviewer,
+      interviewReviewDate: updated.interviewReviewDate,
+      interviewSummaryNote: updated.interviewSummaryNote,
+      interviewAverage: updated.interviewAverage,
+      gelarKaryaJudul: updated.gelarKaryaJudul,
+      nomorSk: updated.nomorSk,
+      nomorSertifikat: updated.nomorSertifikat,
+      nomorIdPelantikan: updated.nomorIdPelantikan,
+      sesiPelantikan: updated.sesiPelantikan,
+      tanggalPelantikan: updated.tanggalPelantikan,
+      assignedAdminAssessorId: updated.assignedAdminAssessorId,
+      updatedAt: nowIso,
+    }));
+    const updatedGpById = new Map(updatedParticipations.map((gp) => [gp.id, gp]));
+    const prevGpJsonMap = new Map<string, string | undefined>();
+    for (const gp of updatedParticipations) {
+      prevGpJsonMap.set(gp.id, prevDocsForFirestoreRef.current.garudaParticipations.get(gp.id));
+    }
+
+    // Track in-flight IDs so older snapshots cannot revert optimistic UI & diff watcher won't double-write
+    inFlightUpdateIdsRef.current.participants.add(updated.id);
+    prevDocsForFirestoreRef.current.participants.set(updated.id, JSON.stringify(updated));
+    for (const gp of updatedParticipations) {
+      inFlightUpdateIdsRef.current.participations.add(gp.id);
+      prevDocsForFirestoreRef.current.garudaParticipations.set(gp.id, JSON.stringify(gp));
+    }
+
+    setParticipants((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setSelectedParticipant((prev) => (prev && prev.id === updated.id ? updated : prev));
+    if (updatedParticipations.length > 0) {
+      setGarudaParticipations((prev) => prev.map((gp) => updatedGpById.get(gp.id) || gp));
+    }
+
+    const statusLabel = STATUS_META[updated.status]?.label || updated.status;
+
+    if (!auth.currentUser) {
+      inFlightUpdateIdsRef.current.participants.delete(updated.id);
+      for (const gp of updatedParticipations) {
+        inFlightUpdateIdsRef.current.participations.delete(gp.id);
+      }
+      const msg =
+        'Perubahan tersimpan di perangkat ini saja karena akun Google belum terhubung. Silakan masuk ulang agar tersinkron realtime ke semua akun.';
+      setToast(`Peringatan: ${msg}`);
+      throw new Error(msg);
+    }
+
+    try {
+      await pushParticipantToFirestore(updated, false);
+      if (updatedParticipations.length > 0) {
+        await Promise.all(
+          updatedParticipations.map((gp) => pushParticipationToFirestore(gp, false))
+        );
+      }
+      lastRemoteDocsRef.current.participants.set(updated.id, JSON.stringify(updated));
+      for (const gp of updatedParticipations) {
+        lastRemoteDocsRef.current.garudaParticipations.set(gp.id, JSON.stringify(gp));
+      }
+      appendAuditLog(
+        'UPDATE_PARTICIPATION',
+        'garudaParticipation',
+        updated.noRegistrasi,
+        `Pembaruan status/penilaian ${updated.namaLengkap} (${updated.noRegistrasi}) menjadi "${statusLabel}".`,
+        2026
+      );
+      setToast(
+        `Perubahan ${updated.namaLengkap} (${statusLabel}) tersimpan & tersinkron realtime ke semua akun.`
+      );
+    } catch (err) {
+      // Restore previous snapshot references & revert optimistic state so failed saves are never faked
+      if (prevParticipantJson !== undefined) {
+        prevDocsForFirestoreRef.current.participants.set(updated.id, prevParticipantJson);
+      } else {
+        prevDocsForFirestoreRef.current.participants.delete(updated.id);
+      }
+      for (const gp of updatedParticipations) {
+        const oldGpJson = prevGpJsonMap.get(gp.id);
+        if (oldGpJson !== undefined) {
+          prevDocsForFirestoreRef.current.garudaParticipations.set(gp.id, oldGpJson);
+        } else {
+          prevDocsForFirestoreRef.current.garudaParticipations.delete(gp.id);
+        }
+      }
+      if (prevParticipant) {
+        setParticipants((prev) =>
+          prev.map((p) => (p.id === updated.id ? prevParticipant : p))
+        );
+        setSelectedParticipant((prev) =>
+          prev && prev.id === updated.id ? prevParticipant : prev
+        );
+      }
+      if (matchedParticipations.length > 0) {
+        const oldGpById = new Map(matchedParticipations.map((gp) => [gp.id, gp]));
+        setGarudaParticipations((prev) => prev.map((gp) => oldGpById.get(gp.id) || gp));
+      }
+
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      const friendlyMsg = /permission-denied|insufficient permissions/i.test(rawMsg)
+        ? 'Izin ditolak oleh Cloud Firestore. Pastikan akun Anda sudah berstatus disetujui oleh Admin Kwarcab, lalu coba masuk ulang.'
+        : /unavailable|network|offline/i.test(rawMsg)
+          ? 'Koneksi ke Cloud Firestore terputus. Periksa jaringan internet Anda lalu coba simpan lagi.'
+          : /invalid-argument/i.test(rawMsg)
+            ? 'Format data penilaian tidak valid untuk disimpan ke server.'
+            : rawMsg || 'Terjadi kesalahan saat menyimpan ke Cloud Firestore.';
+      setToast(`Gagal menyimpan ${updated.namaLengkap}: ${friendlyMsg}`);
+      throw new Error(friendlyMsg);
+    } finally {
+      inFlightUpdateIdsRef.current.participants.delete(updated.id);
+      for (const gp of updatedParticipations) {
+        inFlightUpdateIdsRef.current.participations.delete(gp.id);
+      }
+    }
   }
 
   function handleApplyInterviewImports(golongan: Golongan, rows: ParsedInterviewRow[]) {
@@ -3046,6 +3197,7 @@ export default function App() {
         <AssessmentDrawer
           participant={selectedParticipant}
           role={role}
+          currentUserName={currentUser.nama}
           accounts={accounts}
           initialTab={drawerInitialTab}
           onClose={() => {
