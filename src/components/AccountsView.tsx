@@ -86,8 +86,8 @@ export function AccountsView({
       setFormError('Mohon lengkapi nama, username, email, dan kata sandi akun.');
       return;
     }
-    if (newPassword.trim().length < 6) {
-      setFormError('Kata sandi minimal 6 karakter untuk keamanan Firebase Auth.');
+    if (newPassword.trim().length < 4) {
+      setFormError('Kata sandi minimal 4 karakter.');
       return;
     }
     const exists = accounts.some(
@@ -477,12 +477,6 @@ export function AccountsView({
             </div>
 
             <form onSubmit={handleCreateNonGudep} className="p-6 space-y-4 overflow-y-auto">
-              <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
-                <strong>Catatan Login Google:</strong> Untuk sinkronisasi realtime lintas perangkat,
-                minta staf masuk sekali memakai <strong>Akun Google</strong> di halaman login, lalu
-                ubah perannya langsung di kolom <strong>Peran</strong> pada tabel akun (tanpa perlu
-                kata sandi).
-              </div>
               {formError && (
                 <div className="px-3 py-2 bg-red-50 border border-red-200 text-xs text-red-800">
                   {formError}
@@ -591,7 +585,7 @@ export function AccountsView({
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min. 6 karakter"
+                  placeholder="Min. 4 karakter"
                   className="w-full px-3 py-2 text-sm border border-stone-300 bg-white"
                 />
               </label>
