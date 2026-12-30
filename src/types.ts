@@ -360,3 +360,20 @@ export interface AppSettings {
   updatedBy?: string;
   updatedAt?: string;
 }
+
+export interface StaffInvite {
+  id: string;
+  email: string;
+  nama: string;
+  role: Exclude<UserRole, 'gudep'>;
+  kwarran?: string;
+  golonganPenilai?: Golongan;
+  noHp?: string;
+  claimed: boolean;
+  claimedByUid?: string;
+  claimedAt?: string;
+  invitedByName: string;
+  invitedByUid: string;
+  createdAt: string;
+  updatedAt: string;
+}

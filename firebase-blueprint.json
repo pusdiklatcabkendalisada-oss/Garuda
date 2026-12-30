@@ -24,6 +24,7 @@
         "approvedBy": { "type": "string", "maxLength": 120 },
         "approvedAt": { "type": "string", "maxLength": 32 },
         "rejectionNote": { "type": "string", "maxLength": 300 },
+        "inviteId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -338,6 +339,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "kind", "payload", "updatedByUid", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Daftar email Gmail staf (Kwarran, Pelatih Pusdik, Admin Kwarcab, Super Admin) yang didaftarkan Admin agar otomatis masuk sesuai peran saat Login Google.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "admin_kwarcab", "pelatih_pusdik", "kwarran"] },
+        "kwarran": { "type": "string", "maxLength": 64 },
+        "golonganPenilai": { "type": "string", "enum": ["Siaga", "Penggalang", "Penegak", "Pandega"] },
+        "noHp": { "type": "string", "maxLength": 32 },
+        "claimed": { "type": "boolean" },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "claimedAt": { "type": "string", "maxLength": 40 },
+        "invitedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "nama", "role", "claimed", "invitedByName", "invitedByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -384,6 +407,10 @@
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
       "description": "Konfigurasi global aplikasi (tahapan, kunci pendaftaran, identitas aplikasi)."
+    },
+    "/staffInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Daftar email Gmail staf yang diundang Admin Kwarcab / Super Admin untuk aktivasi peran otomatis saat Login Google."
     }
   }
 }

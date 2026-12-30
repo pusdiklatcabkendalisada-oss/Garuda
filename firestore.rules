@@ -36,6 +36,14 @@ service cloud.firestore {
       );
     }
 
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'disetujui'
+      );
+    }
+
     function isAdmin() {
       return isBootstrappedAdmin() || (
         isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
@@ -116,6 +124,7 @@ service cloud.firestore {
           'approvedBy',
           'approvedAt',
           'rejectionNote',
+          'inviteId',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -132,6 +141,7 @@ service cloud.firestore {
         isOptString(data, 'approvedBy', 120) &&
         isOptString(data, 'approvedAt', 32) &&
         isOptString(data, 'rejectionNote', 300) &&
+        isOptString(data, 'inviteId', 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -549,6 +559,50 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll([
+        'id',
+        'email',
+        'nama',
+        'role',
+        'claimed',
+        'invitedByName',
+        'invitedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'email',
+          'nama',
+          'role',
+          'kwarran',
+          'golonganPenilai',
+          'noHp',
+          'claimed',
+          'claimedByUid',
+          'claimedAt',
+          'invitedByName',
+          'invitedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.role in ['super_admin', 'admin_kwarcab', 'pelatih_pusdik', 'kwarran'] &&
+        isOptString(data, 'kwarran', 64) &&
+        (!('golonganPenilai' in data) || isValidGolongan(data.golonganPenilai)) &&
+        isOptString(data, 'noHp', 32) &&
+        data.claimed is bool &&
+        isOptString(data, 'claimedByUid', 128) &&
+        isOptString(data, 'claimedAt', 40) &&
+        data.invitedByName is string && data.invitedByName.size() >= 1 && data.invitedByName.size() <= 120 &&
+        isValidId(data.invitedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // === Collection Rules ===
 
     // 1. User RBAC Profiles (non-PII)
@@ -565,6 +619,16 @@ service cloud.firestore {
             request.auth.uid == uid &&
             incoming().role == 'gudep' &&
             incoming().status == 'menunggu'
+          ) || (
+            request.auth.uid == uid &&
+            isVerified() &&
+            ('inviteId' in incoming()) &&
+            isValidId(incoming().inviteId) &&
+            exists(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)) &&
+            get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.email == request.auth.token.email.lower() &&
+            get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.claimed == false &&
+            incoming().role == get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.role &&
+            incoming().status == 'disetujui'
           )
         );
       allow update: if isValidId(uid) && isSignedIn() &&
@@ -845,6 +909,42 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // 10. Staff Email Whitelist Invites (Gmail-only automatic role assignment on Google Sign-In)
+    match /staffInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && isVerified() && (
+        isAdmin() ||
+        resource == null ||
+        existing().email == request.auth.token.email.lower()
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(inviteId) && isAdmin() &&
+        isValidStaffInvite(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().claimed == false &&
+        incoming().invitedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || incoming().role in ['kwarran', 'pelatih_pusdik']);
+      allow update: if isValidId(inviteId) &&
+        isValidStaffInvite(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && (isSuperAdmin() || incoming().role in ['kwarran', 'pelatih_pusdik'])) ||
+          (
+            isVerified() &&
+            existing().claimed == false &&
+            existing().email == request.auth.token.email.lower() &&
+            incoming().claimed == true &&
+            incoming().claimedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['claimed', 'claimedByUid', 'claimedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(inviteId) && isAdmin();
     }
   }
 }

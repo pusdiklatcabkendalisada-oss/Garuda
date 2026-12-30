@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { ArrowLeft, CalendarDays, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
+import { ArrowLeft, CalendarDays, LogIn, UserPlus } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
 import { formatTanggalIdPanjang, KWARRAN_BOJONEGORO } from '../data/sopData';
 import {
+  claimStaffInviteForCurrentUser,
+  fetchStaffInviteForCurrentUser,
   fetchUserProfileFromFirestore,
   formatFirebaseAuthError,
   isBootstrappedAdminEmail,
@@ -99,12 +101,19 @@ export function LoginView({
         profile = superAcc;
       }
 
+      if (!profile && fbUser.email && fbUser.emailVerified) {
+        const invite = await fetchStaffInviteForCurrentUser(fbUser.email).catch(() => null);
+        if (invite) {
+          profile = await claimStaffInviteForCurrentUser(invite, fbUser);
+        }
+      }
+
       if (profile) {
         onLoginSuccess(profile);
         return;
       }
 
-      // New Google user without a profile yet: guide them smoothly to complete their profile
+      // New Google user without a profile or staff invite yet: guide them smoothly to register as Gudep
       setPendingGoogleUser(fbUser);
       setNama(fbUser.displayName || '');
       setMode('register_gudep');
@@ -332,16 +341,6 @@ export function LoginView({
                 </span>
                 {submitting ? 'Menghubungkan Akun Google...' : 'Masuk dengan Akun Google'}
               </button>
-
-              <div className="pt-4 border-t border-stone-100 flex items-start gap-2.5 text-[11px] text-stone-500 leading-relaxed">
-                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                <span>
-                  Super Admin (<span className="font-mono">pusdiklatcabkendalisada@gmail.com</span>)
-                  langsung aktif otomatis. Pengguna baru (Gudep / Admin Kwarcab / Pelatih Pusdik /
-                  Kwarran) cukup masuk sekali lalu melengkapi profil; Super Admin dapat menyetujui
-                  atau mengatur perannya langsung dari menu <strong>Kelola Akun</strong>.
-                </span>
-              </div>
             </div>
           ) : !pendingGoogleUser ? (
             <div className="bg-white border border-stone-200/90 rounded-2xl shadow-[0_2px_8px_rgba(28,25,23,0.04)] p-6 space-y-5">

@@ -39,6 +39,7 @@ import type {
   RegistrationLockState,
   ScheduleStage,
   SelectionBatch,
+  StaffInvite,
   UserAccount,
 } from '../types';
 
@@ -602,6 +603,174 @@ export async function deleteUserProfileFromFirestore(accountId: string): Promise
   } catch (err) {
     console.warn('Firestore user profile delete skipped:', err);
   }
+}
+
+// === Staff Gmail Whitelist Invites (Passwordless Google Sign-In Onboarding) ===
+
+export function emailToInviteId(email: string): string {
+  const clean = email.trim().toLowerCase();
+  const slug = clean
+    .replace(/%/g, '_p_')
+    .replace(/@/g, '_at_')
+    .replace(/\./g, '_dot_')
+    .replace(/[^a-z0-9_]/g, '_');
+  return `inv_${slug}`.slice(0, 124);
+}
+
+export async function createStaffInviteInFirestore(input: {
+  email: string;
+  nama: string;
+  role: StaffInvite['role'];
+  kwarran?: string;
+  golonganPenilai?: StaffInvite['golonganPenilai'];
+  noHp?: string;
+  invitedByName: string;
+}): Promise<StaffInvite> {
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error('Masuk dengan Akun Google Admin terlebih dahulu untuk mendaftarkan email staf.');
+  }
+  const emailClean = input.email.trim().toLowerCase();
+  if (!emailClean || !emailClean.includes('@') || emailClean.length < 5) {
+    throw new Error('Masukkan alamat email Google / Gmail yang valid.');
+  }
+  const id = emailToInviteId(emailClean);
+  const payload: Record<string, unknown> = {
+    id,
+    email: clampStr(emailClean, 160),
+    nama: clampStr(input.nama, 120),
+    role: input.role,
+    claimed: false,
+    invitedByName: clampStr(input.invitedByName, 120, 'Admin Kwarcab'),
+    invitedByUid: current.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.kwarran) payload.kwarran = clampStr(input.kwarran, 64);
+  if (input.role === 'pelatih_pusdik' && input.golonganPenilai) {
+    payload.golonganPenilai = input.golonganPenilai;
+  }
+  if (input.noHp && input.noHp.trim() && input.noHp.trim() !== '-') {
+    payload.noHp = clampStr(input.noHp, 32);
+  }
+  await setDoc(doc(db, 'staffInvites', id), payload);
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    email: emailClean,
+    nama: clampStr(input.nama, 120),
+    role: input.role,
+    kwarran: input.kwarran,
+    golonganPenilai: input.role === 'pelatih_pusdik' ? input.golonganPenilai : undefined,
+    noHp: input.noHp?.trim() || undefined,
+    claimed: false,
+    invitedByName: clampStr(input.invitedByName, 120, 'Admin Kwarcab'),
+    invitedByUid: current.uid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function deleteStaffInviteFromFirestore(inviteId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  await deleteDoc(doc(db, 'staffInvites', inviteId));
+}
+
+export async function fetchStaffInviteForCurrentUser(email: string): Promise<StaffInvite | null> {
+  if (!auth.currentUser) return null;
+  const emailClean = email.trim().toLowerCase();
+  const id = emailToInviteId(emailClean);
+  const snap = await getDoc(doc(db, 'staffInvites', id));
+  if (!snap.exists()) return null;
+  const data = snap.data();
+  if (Boolean(data.claimed)) return null;
+  if (String(data.email || '').toLowerCase() !== emailClean) return null;
+  return {
+    id: String(data.id || snap.id),
+    email: String(data.email || emailClean),
+    nama: String(data.nama || ''),
+    role: data.role as StaffInvite['role'],
+    kwarran: data.kwarran ? String(data.kwarran) : undefined,
+    golonganPenilai: data.golonganPenilai
+      ? (data.golonganPenilai as StaffInvite['golonganPenilai'])
+      : undefined,
+    noHp: data.noHp ? String(data.noHp) : undefined,
+    claimed: Boolean(data.claimed),
+    claimedByUid: data.claimedByUid ? String(data.claimedByUid) : undefined,
+    claimedAt: data.claimedAt ? String(data.claimedAt) : undefined,
+    invitedByName: String(data.invitedByName || 'Admin Kwarcab'),
+    invitedByUid: String(data.invitedByUid || ''),
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
+export async function claimStaffInviteForCurrentUser(
+  invite: StaffInvite,
+  fbUser: User
+): Promise<UserAccount> {
+  const uid = fbUser.uid;
+  const emailClean = (fbUser.email || invite.email).trim().toLowerCase();
+  const baseUsername = (emailClean.split('@')[0] || uid.slice(0, 8))
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const nowIso = new Date().toISOString();
+
+  const userProfilePayload: Record<string, unknown> = {
+    uid: clampStr(uid, 128),
+    nama: clampStr(invite.nama || fbUser.displayName || baseUsername, 120),
+    role: invite.role,
+    status: 'disetujui',
+    username: clampStr(baseUsername, 64),
+    createdBy: 'super_admin',
+    approvedBy: clampStr(invite.invitedByName, 120, 'Admin Kwarcab'),
+    approvedAt: todayStr,
+    inviteId: clampStr(invite.id, 128),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (invite.kwarran) userProfilePayload.kwarran = clampStr(invite.kwarran, 64);
+  if (invite.role === 'pelatih_pusdik' && invite.golonganPenilai) {
+    userProfilePayload.golonganPenilai = invite.golonganPenilai;
+  }
+
+  const privatePayload: Record<string, unknown> = {
+    uid: clampStr(uid, 128),
+    email: clampStr(emailClean, 160),
+    updatedAt: serverTimestamp(),
+  };
+  if (invite.noHp && invite.noHp.trim() && invite.noHp.trim() !== '-') {
+    privatePayload.noHp = clampStr(invite.noHp, 32);
+  }
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', uid), userProfilePayload);
+  batch.set(doc(db, 'users', uid, 'private', 'info'), privatePayload);
+  batch.update(doc(db, 'staffInvites', invite.id), {
+    claimed: true,
+    claimedByUid: uid,
+    claimedAt: nowIso,
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  return {
+    id: uid,
+    nama: String(userProfilePayload.nama),
+    username: baseUsername,
+    email: emailClean,
+    password: '',
+    role: invite.role,
+    status: 'disetujui',
+    kwarran: invite.kwarran,
+    golonganPenilai: invite.role === 'pelatih_pusdik' ? invite.golonganPenilai : undefined,
+    noHp: invite.noHp,
+    createdBy: 'super_admin',
+    createdAt: todayStr,
+    approvedBy: invite.invitedByName,
+    approvedAt: todayStr,
+  };
 }
 
 /**
@@ -1175,6 +1344,11 @@ export interface RealtimeFirestoreCallbacks {
     hasPendingWrites: boolean,
     fromCache: boolean
   ) => void;
+  onStaffInvitesSnapshot?: (
+    invites: StaffInvite[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
   onStagesSnapshot?: (stages: ScheduleStage[], fromCache: boolean) => void;
   onRegistrationLockSnapshot?: (lock: RegistrationLockState, fromCache: boolean) => void;
   onAppSettingsSnapshot?: (settings: Partial<AppSettings>, fromCache: boolean) => void;
@@ -1624,6 +1798,47 @@ export function subscribeToRealtimeFirestore(
               })
               .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
             callbacks.onAuditLogsSnapshot?.(
+              list,
+              snap.metadata.hasPendingWrites,
+              snap.metadata.fromCache
+            );
+          },
+          (err) => callbacks.onError?.(err)
+        )
+      );
+    }
+
+    // 8. staffInvites (admin only per firestore.rules)
+    if (admin && callbacks.onStaffInvitesSnapshot) {
+      const q = query(collection(db, 'staffInvites'), limit(300));
+      unsubscribers.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            const list: StaffInvite[] = snap.docs
+              .map((d) => {
+                const data = d.data();
+                return {
+                  id: String(data.id || d.id),
+                  email: String(data.email || ''),
+                  nama: String(data.nama || ''),
+                  role: data.role as StaffInvite['role'],
+                  kwarran: data.kwarran ? String(data.kwarran) : undefined,
+                  golonganPenilai: data.golonganPenilai
+                    ? (data.golonganPenilai as StaffInvite['golonganPenilai'])
+                    : undefined,
+                  noHp: data.noHp ? String(data.noHp) : undefined,
+                  claimed: Boolean(data.claimed),
+                  claimedByUid: data.claimedByUid ? String(data.claimedByUid) : undefined,
+                  claimedAt: data.claimedAt ? String(data.claimedAt) : undefined,
+                  invitedByName: String(data.invitedByName || 'Admin Kwarcab'),
+                  invitedByUid: String(data.invitedByUid || ''),
+                  createdAt: timestampToIso(data.createdAt),
+                  updatedAt: timestampToIso(data.updatedAt),
+                };
+              })
+              .sort((a, b) => Number(a.claimed) - Number(b.claimed) || b.createdAt.localeCompare(a.createdAt));
+            callbacks.onStaffInvitesSnapshot?.(
               list,
               snap.metadata.hasPendingWrites,
               snap.metadata.fromCache

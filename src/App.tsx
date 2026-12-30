@@ -62,12 +62,16 @@ import { INITIAL_SCHEDULE_STAGES } from './data/sopData';
 import type { ParsedInterviewRow } from './lib/interviewExcel';
 import {
   auth,
+  claimStaffInviteForCurrentUser,
   clearAllDataInFirestore,
+  createStaffInviteInFirestore,
   deleteBatchFromFirestore,
   deleteDuplicateReportFromFirestore,
   deleteMasterFromFirestore,
   deleteParticipantFromFirestore,
   deleteParticipationFromFirestore,
+  deleteStaffInviteFromFirestore,
+  fetchStaffInviteForCurrentUser,
   fetchUserProfileFromFirestore,
   isBootstrappedAdminEmail,
   pushAppConfigToFirestore,
@@ -105,6 +109,7 @@ import type {
   RegistrationLockState,
   ScheduleStage,
   SelectionBatch,
+  StaffInvite,
   UserAccount,
   UserRole,
 } from './types';
@@ -152,6 +157,7 @@ export default function App() {
     }
   });
 
+  const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const currentUser = currentUserId
     ? accounts.find((a) => a.id === currentUserId) || null
@@ -475,6 +481,15 @@ export default function App() {
               createdBy: 'super_admin',
               createdAt: new Date().toISOString().slice(0, 10),
             };
+          } else if (!profile && fbUser.email && fbUser.emailVerified) {
+            try {
+              const invite = await fetchStaffInviteForCurrentUser(fbUser.email);
+              if (invite) {
+                profile = await claimStaffInviteForCurrentUser(invite, fbUser);
+              }
+            } catch (inviteErr) {
+              console.warn('Staff invite auto-claim skipped:', inviteErr);
+            }
           }
           if (profile && !cancelled) {
             const resolved = profile;
@@ -553,6 +568,10 @@ export default function App() {
             if (JSON.stringify(nextList) === JSON.stringify(prev)) return prev;
             return nextList;
           });
+        },
+        onStaffInvitesSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          setStaffInvites(remote);
         },
         onStagesSnapshot: (remote, fromCache) => {
           if (fromCache) return;
@@ -964,6 +983,7 @@ export default function App() {
 
   function handleLogout() {
     setCurrentUserId(null);
+    setStaffInvites([]);
     setSelectedParticipant(null);
     setRegisterOpen(false);
     setMobileMenuOpen(false);
@@ -1013,6 +1033,31 @@ export default function App() {
     setToast(
       `Data ${ROLE_MAP[account.role].name} atas nama ${account.nama} dicatat lokal. Untuk akses realtime lintas perangkat, minta pengguna masuk dengan Akun Google lalu tetapkan perannya di tabel.`
     );
+  }
+
+  async function handleCreateStaffInvite(input: {
+    email: string;
+    nama: string;
+    role: StaffInvite['role'];
+    kwarran?: string;
+    golonganPenilai?: Golongan;
+    noHp?: string;
+  }) {
+    const created = await createStaffInviteInFirestore({
+      ...input,
+      invitedByName: currentUser?.nama || 'Admin Kwarcab',
+    });
+    setStaffInvites((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+    setToast(
+      `Email ${created.email} terdaftar sebagai ${ROLE_MAP[created.role].name}. Staf cukup klik Masuk dengan Akun Google.`
+    );
+  }
+
+  async function handleDeleteStaffInvite(inviteId: string) {
+    const target = staffInvites.find((item) => item.id === inviteId);
+    await deleteStaffInviteFromFirestore(inviteId);
+    setStaffInvites((prev) => prev.filter((item) => item.id !== inviteId));
+    setToast(`Pendaftaran email ${target?.email || ''} telah dihapus.`);
   }
 
   function handleUpdateAccountRole(accountId: string, nextRole: UserRole) {
@@ -2278,10 +2323,12 @@ export default function App() {
 
   const mobileBottomTabIds: NavTab[] =
     role === 'gudep'
-      ? ['beranda', 'peserta', 'dokumen', 'database']
+      ? ['beranda', 'peserta', 'dokumen', 'sop']
       : role === 'pelatih_pusdik'
         ? ['beranda', 'peserta', 'sop', 'database']
-        : ['beranda', 'peserta', 'rekap', 'database'];
+        : role === 'kwarran'
+          ? ['beranda', 'peserta', 'rekap', 'sop']
+          : ['beranda', 'peserta', 'rekap', 'database'];
 
   const mobileBottomLabel = (id: NavTab) => {
     switch (id) {
@@ -2584,7 +2631,10 @@ export default function App() {
               currentUser={currentUser}
               accounts={accounts}
               participants={participants}
+              staffInvites={staffInvites}
               onCreateAccount={handleCreateNonGudepAccount}
+              onCreateStaffInvite={handleCreateStaffInvite}
+              onDeleteStaffInvite={handleDeleteStaffInvite}
               onUpdateAccountStatus={handleUpdateAccountStatus}
               onUpdateAccountRole={handleUpdateAccountRole}
               onUpdateTrainerGolongan={handleUpdateTrainerGolongan}
@@ -2637,7 +2687,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'database' && (
+          {activeTab === 'database' && role !== 'gudep' && role !== 'kwarran' && (
             <MasterDatabaseView
               currentUser={currentUser}
               masters={scopedMasterDb.masters}

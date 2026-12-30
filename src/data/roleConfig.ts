@@ -77,7 +77,7 @@ export const ROLES: RoleDefinition[] = [
       'Pantau daftar peserta yang memerlukan revisi / klarifikasi',
       'Lihat Time Schedule 14 tahapan & SOP',
     ],
-    allowedTabs: ['beranda', 'rekap', 'peserta', 'database', 'jadwal', 'sop', 'skenario'],
+    allowedTabs: ['beranda', 'rekap', 'peserta', 'jadwal', 'sop', 'skenario'],
   },
   {
     id: 'gudep',
@@ -93,7 +93,7 @@ export const ROLES: RoleDefinition[] = [
       'Perbaiki berkas jika berstatus Perlu Klarifikasi',
       'Cetak Kartu Peserta, ID Pelantikan, dan E-Sertifikat',
     ],
-    allowedTabs: ['beranda', 'peserta', 'database', 'dokumen', 'sop', 'jadwal', 'skenario'],
+    allowedTabs: ['beranda', 'peserta', 'dokumen', 'sop', 'jadwal', 'skenario'],
   },
 ];
 

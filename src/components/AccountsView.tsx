@@ -2,13 +2,23 @@ import React, { useMemo, useState } from 'react';
 import { Check, Plus, Trash2, X } from 'lucide-react';
 import { ROLE_MAP } from '../data/roleConfig';
 import { GOLONGAN_ORDER, KWARRAN_BOJONEGORO, SOP_DATA } from '../data/sopData';
-import type { AccountStatus, Golongan, Participant, UserAccount, UserRole } from '../types';
+import type { AccountStatus, Golongan, Participant, StaffInvite, UserAccount, UserRole } from '../types';
 
 interface AccountsViewProps {
   currentUser: UserAccount;
   accounts: UserAccount[];
   participants: Participant[];
+  staffInvites?: StaffInvite[];
   onCreateAccount: (account: UserAccount) => Promise<void> | void;
+  onCreateStaffInvite?: (invite: {
+    email: string;
+    nama: string;
+    role: StaffInvite['role'];
+    kwarran?: string;
+    golonganPenilai?: Golongan;
+    noHp?: string;
+  }) => Promise<void>;
+  onDeleteStaffInvite?: (inviteId: string) => Promise<void>;
   onUpdateAccountStatus: (
     accountId: string,
     status: AccountStatus,
@@ -19,12 +29,13 @@ interface AccountsViewProps {
   onRequestClearSampleData?: () => void;
 }
 
-const NON_GUDEP_ROLES: UserRole[] = [
-  'admin_kwarcab',
-  'pelatih_pusdik',
+const SUPER_ADMIN_INVITE_ROLES: StaffInvite['role'][] = [
   'kwarran',
+  'pelatih_pusdik',
+  'admin_kwarcab',
   'super_admin',
 ];
+const KWARCAB_INVITE_ROLES: StaffInvite['role'][] = ['kwarran', 'pelatih_pusdik'];
 
 const STATUS_LABEL: Record<AccountStatus, { label: string; colorClass: string }> = {
   menunggu: { label: 'Menunggu Persetujuan', colorClass: 'text-amber-800' },
@@ -36,7 +47,10 @@ export function AccountsView({
   currentUser,
   accounts,
   participants,
+  staffInvites = [],
   onCreateAccount,
+  onCreateStaffInvite,
+  onDeleteStaffInvite,
   onUpdateAccountStatus,
   onUpdateAccountRole,
   onUpdateTrainerGolongan,
@@ -45,20 +59,19 @@ export function AccountsView({
   const isSuperAdmin = currentUser.role === 'super_admin';
   const canApproveGudep =
     currentUser.role === 'super_admin' || currentUser.role === 'admin_kwarcab';
+  const inviteRoleOptions = isSuperAdmin ? SUPER_ADMIN_INVITE_ROLES : KWARCAB_INVITE_ROLES;
 
   const [filterRole, setFilterRole] = useState<'Semua' | UserRole>('Semua');
   const [filterStatus, setFilterStatus] = useState<'Semua' | AccountStatus>('Semua');
   const [createOpen, setCreateOpen] = useState(false);
 
-  // Create non-gudep form state (Super Admin only)
-  const [newRole, setNewRole] = useState<UserRole>('admin_kwarcab');
+  // Register Gmail staff form state (Super Admin & Admin Kwarcab)
+  const [newRole, setNewRole] = useState<StaffInvite['role']>('kwarran');
   const [newGolonganPenilai, setNewGolonganPenilai] = useState<Golongan>('Siaga');
   const [newNama, setNewNama] = useState('');
-  const [newUsername, setNewUsername] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [newNoHp, setNewNoHp] = useState('');
-  const [newKwarran, setNewKwarran] = useState('Bojonegoro');
+  const [newKwarran, setNewKwarran] = useState('Sukosewu');
   const [formError, setFormError] = useState('');
 
   // Rejection dialog state
@@ -80,56 +93,52 @@ export function AccountsView({
 
   const [creating, setCreating] = useState(false);
 
-  async function handleCreateNonGudep(e: React.FormEvent) {
+  async function handleCreateStaff(e: React.FormEvent) {
     e.preventDefault();
-    if (!newNama.trim() || !newUsername.trim() || !newEmail.trim() || !newPassword.trim()) {
-      setFormError('Mohon lengkapi nama, username, email, dan kata sandi akun.');
+    const emailClean = newEmail.trim().toLowerCase();
+    if (!newNama.trim() || !emailClean || !emailClean.includes('@')) {
+      setFormError('Mohon isi nama lengkap dan alamat email Gmail yang valid.');
       return;
     }
-    if (newPassword.trim().length < 6) {
-      setFormError('Kata sandi minimal 6 karakter untuk keamanan Firebase Auth.');
-      return;
-    }
-    const exists = accounts.some(
-      (a) =>
-        a.username.toLowerCase() === newUsername.trim().toLowerCase() ||
-        (a.email && a.email.toLowerCase() === newEmail.trim().toLowerCase())
-    );
-    if (exists) {
-      setFormError('Username atau email sudah digunakan.');
-      return;
-    }
-
-    const created: UserAccount = {
-      id: `acc-${Date.now()}`,
-      nama: newNama.trim(),
-      username: newUsername.trim().toLowerCase(),
-      email: newEmail.trim().toLowerCase(),
-      password: newPassword,
-      role: newRole,
-      status: 'disetujui',
-      golonganPenilai: newRole === 'pelatih_pusdik' ? newGolonganPenilai : undefined,
-      kwarran: newRole === 'kwarran' ? newKwarran : 'Bojonegoro',
-      noHp: newNoHp.trim() || '-',
-      createdBy: 'super_admin',
-      createdAt: new Date().toISOString().slice(0, 10),
-      approvedBy: currentUser.nama,
-      approvedAt: new Date().toISOString().slice(0, 10),
-    };
 
     setCreating(true);
     setFormError('');
     try {
-      await onCreateAccount(created);
+      if (onCreateStaffInvite) {
+        await onCreateStaffInvite({
+          email: emailClean,
+          nama: newNama.trim(),
+          role: newRole,
+          kwarran: newRole === 'kwarran' ? newKwarran : 'Bojonegoro',
+          golonganPenilai: newRole === 'pelatih_pusdik' ? newGolonganPenilai : undefined,
+          noHp: newNoHp.trim() || undefined,
+        });
+      } else {
+        const created: UserAccount = {
+          id: `acc-${Date.now()}`,
+          nama: newNama.trim(),
+          username: emailClean.split('@')[0],
+          email: emailClean,
+          password: '',
+          role: newRole,
+          status: 'disetujui',
+          golonganPenilai: newRole === 'pelatih_pusdik' ? newGolonganPenilai : undefined,
+          kwarran: newRole === 'kwarran' ? newKwarran : 'Bojonegoro',
+          noHp: newNoHp.trim() || '-',
+          createdBy: 'super_admin',
+          createdAt: new Date().toISOString().slice(0, 10),
+          approvedBy: currentUser.nama,
+          approvedAt: new Date().toISOString().slice(0, 10),
+        };
+        await onCreateAccount(created);
+      }
       setCreateOpen(false);
       setNewNama('');
-      setNewUsername('');
       setNewEmail('');
-      setNewPassword('');
       setNewNoHp('');
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : 'Gagal membuat akun di Firebase Auth.'
+        err instanceof Error ? err.message : 'Gagal mendaftarkan email staf ke Cloud Firestore.'
       );
     } finally {
       setCreating(false);
@@ -147,14 +156,14 @@ export function AccountsView({
             Kelola Akun Pengguna & Persetujuan Gudep
           </h1>
           <p className="text-sm text-stone-600 mt-1 max-w-2xl">
-            Akun Gudep dibuat mandiri melalui pendaftaran lalu disetujui Admin Kwarcab. Akun
-            selain Gudep dibuat khusus oleh Super Admin Kwarcab.
+            Cukup daftarkan email <strong>Gmail</strong> untuk Kwarran &amp; Pelatih Pusdik — saat
+            mereka klik <em>Masuk dengan Google</em>, peran dan wilayahnya otomatis aktif.
           </p>
         </div>
 
-        {isSuperAdmin && (
+        {canApproveGudep && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onRequestClearSampleData && (
+            {isSuperAdmin && onRequestClearSampleData && (
               <button
                 type="button"
                 onClick={onRequestClearSampleData}
@@ -165,15 +174,89 @@ export function AccountsView({
               </button>
             )}
             <button
-              onClick={() => setCreateOpen(true)}
+              onClick={() => {
+                setFormError('');
+                setNewRole('kwarran');
+                setCreateOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Buat Akun Non-Gudep
+              Daftarkan Email Staf
             </button>
           </div>
         )}
       </div>
+
+      {/* Staff Gmail Invite Directory */}
+      {canApproveGudep && (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-base font-semibold text-stone-900">
+              Email Gmail Staf Terdaftar ({staffInvites.length})
+            </h2>
+            <span className="text-xs text-stone-500">
+              Otomatis aktif sesuai peran saat staf masuk dengan Google
+            </span>
+          </div>
+
+          {staffInvites.length === 0 ? (
+            <div className="p-5 border border-stone-200 bg-white text-xs text-stone-500">
+              Belum ada email staf yang didaftarkan. Klik <strong>Daftarkan Email Staf</strong>{' '}
+              untuk menambahkan email Gmail Kwarran atau Pelatih Pusdik.
+            </div>
+          ) : (
+            <div className="border border-stone-200 bg-white overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-stone-200 bg-stone-50 text-stone-600">
+                    <th className="py-2.5 px-4 font-semibold">Nama</th>
+                    <th className="py-2.5 px-4 font-semibold">Email Gmail</th>
+                    <th className="py-2.5 px-4 font-semibold">Peran &amp; Tugas</th>
+                    <th className="py-2.5 px-4 font-semibold">Status</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100">
+                  {staffInvites.map((inv) => (
+                    <tr key={inv.id} className="hover:bg-stone-50/70">
+                      <td className="py-2.5 px-4 font-semibold text-stone-900">{inv.nama}</td>
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-stone-700">
+                        {inv.email}
+                      </td>
+                      <td className="py-2.5 px-4 text-stone-700">
+                        {ROLE_MAP[inv.role].name}
+                        {inv.role === 'kwarran' && inv.kwarran ? ` · Kwarran ${inv.kwarran}` : ''}
+                        {inv.role === 'pelatih_pusdik' && inv.golonganPenilai
+                          ? ` · ${inv.golonganPenilai}`
+                          : ''}
+                      </td>
+                      <td className="py-2.5 px-4">
+                        {inv.claimed ? (
+                          <span className="font-semibold text-emerald-800">Sudah Masuk Google</span>
+                        ) : (
+                          <span className="font-semibold text-amber-800">Menunggu Login Google</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        {onDeleteStaffInvite && !inv.claimed && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteStaffInvite(inv.id)}
+                            className="px-2.5 py-1 text-[11px] font-medium border border-red-200 bg-red-50 text-red-800 hover:bg-red-100 cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Pending Gudep Approval Queue */}
       <section className="space-y-3">
@@ -454,17 +537,17 @@ export function AccountsView({
         </div>
       </section>
 
-      {/* Super Admin Create Non-Gudep Modal */}
-      {createOpen && isSuperAdmin && (
+      {/* Register Staff Gmail Modal (Admin Kwarcab & Super Admin) */}
+      {createOpen && canApproveGudep && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-stone-200 w-full max-w-lg max-h-[90vh] flex flex-col">
             <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-stone-900">
-                  Buat Akun Non-Gudep (Super Admin)
+                  Daftarkan Email Gmail Staf
                 </h3>
                 <p className="text-xs text-stone-500 mt-0.5">
-                  Khusus Admin Kwarcab, Pelatih Pusdik, dan Kwarran.
+                  Tanpa username &amp; kata sandi — langsung aktif saat staf Login dengan Google.
                 </p>
               </div>
               <button
@@ -476,12 +559,11 @@ export function AccountsView({
               </button>
             </div>
 
-            <form onSubmit={handleCreateNonGudep} className="p-6 space-y-4 overflow-y-auto">
-              <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
-                <strong>Catatan Login Google:</strong> Untuk sinkronisasi realtime lintas perangkat,
-                minta staf masuk sekali memakai <strong>Akun Google</strong> di halaman login, lalu
-                ubah perannya langsung di kolom <strong>Peran</strong> pada tabel akun (tanpa perlu
-                kata sandi).
+            <form onSubmit={handleCreateStaff} className="p-6 space-y-4 overflow-y-auto">
+              <div className="px-3 py-2.5 bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 leading-relaxed">
+                Masukkan email <strong>Gmail</strong> yang akan dipakai login. Setelah disimpan,
+                staf cukup membuka aplikasi lalu klik <strong>Masuk dengan Akun Google</strong> —
+                peran &amp; wilayahnya langsung aktif otomatis secara realtime.
               </div>
               {formError && (
                 <div className="px-3 py-2 bg-red-50 border border-red-200 text-xs text-red-800">
@@ -493,10 +575,10 @@ export function AccountsView({
                 <span className="font-semibold text-stone-700">Peran Akun *</span>
                 <select
                   value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as UserRole)}
+                  onChange={(e) => setNewRole(e.target.value as StaffInvite['role'])}
                   className="w-full px-3 py-2 text-sm border border-stone-300 bg-white"
                 >
-                  {NON_GUDEP_ROLES.map((r) => (
+                  {inviteRoleOptions.map((r) => (
                     <option key={r} value={r}>
                       {ROLE_MAP[r].name}
                     </option>
@@ -541,7 +623,7 @@ export function AccountsView({
               )}
 
               <label className="block text-xs space-y-1">
-                <span className="font-semibold text-stone-700">Nama Lengkap & Gelar *</span>
+                <span className="font-semibold text-stone-700">Nama Lengkap &amp; Gelar *</span>
                 <input
                   type="text"
                   value={newNama}
@@ -551,48 +633,25 @@ export function AccountsView({
                 />
               </label>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block text-xs space-y-1">
-                  <span className="font-semibold text-stone-700">Username *</span>
-                  <input
-                    type="text"
-                    value={newUsername}
-                    onChange={(e) => setNewUsername(e.target.value)}
-                    placeholder="pelatih.fauzi"
-                    className="w-full px-3 py-2 text-sm border border-stone-300 bg-white font-mono"
-                  />
-                </label>
-                <label className="block text-xs space-y-1">
-                  <span className="font-semibold text-stone-700">No. HP</span>
-                  <input
-                    type="tel"
-                    value={newNoHp}
-                    onChange={(e) => setNewNoHp(e.target.value)}
-                    placeholder="0812xxxxxxxx"
-                    className="w-full px-3 py-2 text-sm border border-stone-300 bg-white font-mono"
-                  />
-                </label>
-              </div>
-
               <label className="block text-xs space-y-1">
-                <span className="font-semibold text-stone-700">Email *</span>
+                <span className="font-semibold text-stone-700">Email Gmail Staf *</span>
                 <input
                   type="email"
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="nama@kwarcab-bojonegoro.id"
+                  placeholder="nama@gmail.com"
                   className="w-full px-3 py-2 text-sm border border-stone-300 bg-white"
                 />
               </label>
 
               <label className="block text-xs space-y-1">
-                <span className="font-semibold text-stone-700">Kata Sandi Awal *</span>
+                <span className="font-semibold text-stone-700">No. HP / WhatsApp (opsional)</span>
                 <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min. 6 karakter"
-                  className="w-full px-3 py-2 text-sm border border-stone-300 bg-white"
+                  type="tel"
+                  value={newNoHp}
+                  onChange={(e) => setNewNoHp(e.target.value)}
+                  placeholder="0812xxxxxxxx"
+                  className="w-full px-3 py-2 text-sm border border-stone-300 bg-white font-mono"
                 />
               </label>
 
@@ -609,7 +668,7 @@ export function AccountsView({
                   disabled={creating}
                   className="px-5 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-60 cursor-pointer"
                 >
-                  {creating ? 'Membuat akun...' : 'Buat & Aktifkan Akun'}
+                  {creating ? 'Menyimpan...' : 'Simpan & Aktifkan Email'}
                 </button>
               </div>
             </form>
