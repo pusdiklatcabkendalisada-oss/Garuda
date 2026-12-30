@@ -1011,7 +1011,7 @@ export default function App() {
   function handleCreateNonGudepAccount(account: UserAccount) {
     setAccounts((prev) => [account, ...prev]);
     setToast(
-      `Akun ${ROLE_MAP[account.role].name} atas nama ${account.nama} (username: ${account.username}) berhasil dibuat dan siap digunakan.`
+      `Data ${ROLE_MAP[account.role].name} atas nama ${account.nama} dicatat lokal. Untuk akses realtime lintas perangkat, minta pengguna masuk dengan Akun Google lalu tetapkan perannya di tabel.`
     );
   }
 
@@ -2212,7 +2212,7 @@ export default function App() {
         });
     } else {
       setToast(
-        'Seluruh data contoh berhasil dikosongkan dan langsung tersinkronisasi antar tab di peramban ini.'
+        'Data contoh lokal dikosongkan. Masuk dengan Akun Google agar penghapusan tersinkronisasi realtime ke semua akun online.'
       );
     }
   }
@@ -2690,7 +2690,7 @@ export default function App() {
 
         <footer className="no-print px-4 sm:px-6 lg:px-8 pt-4 pb-24 lg:py-4 border-t border-stone-200/80 bg-white/80 text-xs text-stone-500 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
           <span>{appSettings.footerText}</span>
-          <span>Login username &amp; password aktif · sinkronisasi realtime antar tab peramban.</span>
+          <span>Data tersinkronisasi realtime melalui Cloud Firestore.</span>
         </footer>
       </div>
 
@@ -2800,9 +2800,9 @@ export default function App() {
                 Anda dapat langsung membuat akun resmi dan menginput data asli.
               </div>
               {!auth.currentUser && (
-                <div className="text-stone-700">
-                  Penghapusan berlaku langsung di peramban ini dan tersinkronisasi realtime ke
-                  semua tab akun lain pada perangkat yang sama.
+                <div className="font-medium text-red-800">
+                  Perhatian: sesi Google belum aktif. Masuk menggunakan Akun Google terlebih dahulu
+                  agar penghapusan berlaku realtime di semua akun dan perangkat lain.
                 </div>
               )}
             </div>
