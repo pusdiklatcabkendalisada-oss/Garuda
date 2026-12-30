@@ -603,6 +603,77 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidEvidenceFile(data) {
+      return data.keys().hasAll([
+        'id',
+        'participantId',
+        'slotId',
+        'label',
+        'fileName',
+        'fileType',
+        'fileSize',
+        'chunkCount',
+        'dataChunk',
+        'ownerUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'participantId',
+          'slotId',
+          'label',
+          'fileName',
+          'fileType',
+          'fileSize',
+          'chunkCount',
+          'dataChunk',
+          'ownerUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.participantId) &&
+        data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 128 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 200 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+        data.fileType is string && data.fileType.size() >= 1 && data.fileType.size() <= 100 &&
+        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 6000000 &&
+        data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 15 &&
+        data.dataChunk is string && data.dataChunk.size() >= 1 && data.dataChunk.size() <= 500000 &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvidenceFileChunk(data) {
+      return data.keys().hasAll([
+        'id',
+        'participantId',
+        'fileId',
+        'chunkIndex',
+        'dataChunk',
+        'ownerUid',
+        'createdAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'participantId',
+          'fileId',
+          'chunkIndex',
+          'dataChunk',
+          'ownerUid',
+          'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.participantId) &&
+        isValidId(data.fileId) &&
+        data.chunkIndex is number && data.chunkIndex >= 1 && data.chunkIndex <= 15 &&
+        data.dataChunk is string && data.dataChunk.size() >= 1 && data.dataChunk.size() <= 500000 &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp;
+    }
+
     // === Collection Rules ===
 
     // 1. User RBAC Profiles (non-PII)
@@ -897,6 +968,68 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(participantId) && isAdmin();
+
+      // 8b. Uploaded Evidence Files (lazy-loaded cross-device preview for Pelatih Pusdik, Admin Kwarcab & Gudep owner)
+      match /evidenceFiles/{fileId} {
+        allow get: if isValidId(participantId) && isValidId(fileId) && isSignedIn() && (
+          isAdmin() ||
+          isStaffReviewer() ||
+          (exists(/databases/$(database)/documents/participants/$(participantId)) &&
+            get(/databases/$(database)/documents/participants/$(participantId)).data.ownerUid == request.auth.uid)
+        );
+        allow list: if isValidId(participantId) && isSignedIn() && (
+          isAdmin() ||
+          isStaffReviewer() ||
+          (exists(/databases/$(database)/documents/participants/$(participantId)) &&
+            get(/databases/$(database)/documents/participants/$(participantId)).data.ownerUid == request.auth.uid)
+        );
+        allow create: if isValidId(participantId) && isValidId(fileId) && isSignedIn() &&
+          isValidEvidenceFile(incoming()) &&
+          incoming().id == fileId &&
+          incoming().participantId == participantId &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/participants/$(participantId)) &&
+          (isAdmin() || get(/databases/$(database)/documents/participants/$(participantId)).data.ownerUid == request.auth.uid);
+        allow update: if isValidId(participantId) && isValidId(fileId) && isSignedIn() &&
+          isValidEvidenceFile(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().participantId == existing().participantId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || existing().ownerUid == request.auth.uid);
+        allow delete: if isValidId(participantId) && isValidId(fileId) && isSignedIn() &&
+          (isAdmin() || existing().ownerUid == request.auth.uid);
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(participantId) && isValidId(fileId) && isValidId(chunkId) && isSignedIn() && (
+            isAdmin() ||
+            isStaffReviewer() ||
+            (exists(/databases/$(database)/documents/participants/$(participantId)) &&
+              get(/databases/$(database)/documents/participants/$(participantId)).data.ownerUid == request.auth.uid)
+          );
+          allow list: if isValidId(participantId) && isValidId(fileId) && isSignedIn() && (
+            isAdmin() ||
+            isStaffReviewer() ||
+            (exists(/databases/$(database)/documents/participants/$(participantId)) &&
+              get(/databases/$(database)/documents/participants/$(participantId)).data.ownerUid == request.auth.uid)
+          );
+          allow create: if isValidId(participantId) && isValidId(fileId) && isValidId(chunkId) && isSignedIn() &&
+            isValidEvidenceFileChunk(incoming()) &&
+            incoming().id == chunkId &&
+            incoming().participantId == participantId &&
+            incoming().fileId == fileId &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/participants/$(participantId)/evidenceFiles/$(fileId)) &&
+            (isAdmin() || get(/databases/$(database)/documents/participants/$(participantId)/evidenceFiles/$(fileId)).data.ownerUid == request.auth.uid);
+          allow update: if false;
+          allow delete: if isValidId(participantId) && isValidId(fileId) && isValidId(chunkId) && isSignedIn() &&
+            (isAdmin() || existing().ownerUid == request.auth.uid);
+        }
+      }
     }
 
     // 9. Global Non-PII App Config (stages, registrationLock, appSettings)

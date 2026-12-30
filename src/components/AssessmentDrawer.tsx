@@ -1,26 +1,47 @@
-import { useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronUp, ExternalLink, Printer, Save, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  FileText,
+  Printer,
+  Save,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   canRoleScoreInterviewGolongan,
   formatFileSize,
   getEligibleAdminAssessors,
   getInterviewAuthorityLabel,
-  getSessionFilePreview,
 } from '../data/roleConfig';
 import { SOP_DATA, STATUS_META } from '../data/sopData';
+import {
+  cacheSessionEvidenceFile,
+  fetchEvidenceFilePreview,
+  getCachedEvidencePreview,
+  listUploadedFileIdsForParticipant,
+  slotIdToFileDocId,
+  uploadSingleEvidenceFileToFirestore,
+  type ResolvedEvidencePreview,
+} from '../lib/evidenceStorage';
 import type {
   AdminEvaluation,
   AdminItemResult,
   InterviewEvaluation,
   Participant,
+  UploadedEvidenceFile,
   UserAccount,
   UserRole,
 } from '../types';
+import { EvidencePreviewModal } from './EvidencePreviewModal';
 
 interface AssessmentDrawerProps {
   participant: Participant;
   role: UserRole;
   accounts: UserAccount[];
+  initialTab?: 'admin' | 'wawancara' | 'pelantikan';
   onClose: () => void;
   onUpdate: (updated: Participant) => void;
   onPrintDocument: (p: Participant, docType: 'kartu' | 'id' | 'sertifikat') => void;
@@ -30,6 +51,7 @@ export function AssessmentDrawer({
   participant,
   role,
   accounts,
+  initialTab,
   onClose,
   onUpdate,
   onPrintDocument,
@@ -51,8 +73,153 @@ export function AssessmentDrawer({
     }
     return copy;
   });
-  const [expandedFileItems, setExpandedFileItems] = useState<Record<string, boolean>>({});
+  const [expandedFileItems, setExpandedFileItems] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    for (const item of sop.administrasi) {
+      const files = participant.adminEvaluations[item.id]?.uploadedFiles || [];
+      if (files.length > 0 && (role === 'pelatih_pusdik' || initialTab === 'admin' || files.length <= 5)) {
+        init[item.id] = true;
+      }
+    }
+    return init;
+  });
+  const [cloudFileIds, setCloudFileIds] = useState<Set<string>>(new Set());
+  const [cloudStatusLoaded, setCloudStatusLoaded] = useState(false);
+  const [uploadingSlotId, setUploadingSlotId] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    title: string;
+    subtitle: string;
+    loading: boolean;
+    error: string | null;
+    preview: ResolvedEvidencePreview | null;
+  } | null>(null);
   const [adminSummaryNote, setAdminSummaryNote] = useState(participant.adminSummaryNote || '');
+
+  const totalUploadedFiles = useMemo(
+    () =>
+      sop.administrasi.reduce(
+        (sum, item) => sum + (adminEvals[item.id]?.uploadedFiles?.length || 0),
+        0
+      ),
+    [sop.administrasi, adminEvals]
+  );
+  const allExpanded = useMemo(() => {
+    const withFiles = sop.administrasi.filter(
+      (item) => (adminEvals[item.id]?.uploadedFiles?.length || 0) > 0
+    );
+    return withFiles.length > 0 && withFiles.every((item) => Boolean(expandedFileItems[item.id]));
+  }, [sop.administrasi, adminEvals, expandedFileItems]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCloudStatusLoaded(false);
+    void listUploadedFileIdsForParticipant(participant.id).then((ids) => {
+      if (!cancelled) {
+        setCloudFileIds(ids);
+        setCloudStatusLoaded(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [participant.id]);
+
+  async function handleOpenEvidenceFile(uf: UploadedEvidenceFile) {
+    setPreviewState({
+      title: uf.label,
+      subtitle: `${uf.fileName} · ${formatFileSize(uf.fileSize)}`,
+      loading: true,
+      error: null,
+      preview: null,
+    });
+    try {
+      const resolved = await fetchEvidenceFilePreview(participant.id, uf);
+      setPreviewState({
+        title: uf.label,
+        subtitle: `${resolved.fileName} · ${formatFileSize(resolved.fileSize)}`,
+        loading: false,
+        error: null,
+        preview: resolved,
+      });
+    } catch (err) {
+      setPreviewState({
+        title: uf.label,
+        subtitle: `${uf.fileName} · ${formatFileSize(uf.fileSize)}`,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Gagal memuat berkas dari server.',
+        preview: null,
+      });
+    }
+  }
+
+  async function handleReplaceEvidenceFile(
+    itemId: string,
+    uf: UploadedEvidenceFile,
+    file: File
+  ) {
+    if (file.size > 5_500_000) {
+      setUploadNotice(`Ukuran "${file.name}" melebihi batas maksimal 5,5 MB.`);
+      return;
+    }
+    setUploadingSlotId(uf.slotId);
+    setUploadNotice(null);
+    try {
+      cacheSessionEvidenceFile(participant.id, uf.slotId, file, uf.label);
+      const nextMeta: UploadedEvidenceFile = {
+        ...uf,
+        fileName: file.name,
+        fileSize: file.size,
+        fileType: file.type || 'application/octet-stream',
+        uploadedAt: new Date().toISOString().slice(0, 10),
+        storageFileId: uf.storageFileId || slotIdToFileDocId(uf.slotId),
+        storedInCloud: true,
+      };
+      const fileId = await uploadSingleEvidenceFileToFirestore(participant.id, nextMeta, file);
+      setCloudFileIds((prev) => {
+        const next = new Set(prev);
+        next.add(fileId);
+        next.add(uf.slotId);
+        return next;
+      });
+      const updatedAdminEvals: Record<string, AdminEvaluation> = {
+        ...adminEvals,
+        [itemId]: {
+          ...adminEvals[itemId],
+          fileUploaded: true,
+          uploadedFiles: (adminEvals[itemId].uploadedFiles || []).map((existing) =>
+            existing.slotId === uf.slotId ? nextMeta : existing
+          ),
+        },
+      };
+      setAdminEvals(updatedAdminEvals);
+      onUpdate({
+        ...participant,
+        adminEvaluations: updatedAdminEvals,
+      });
+      setUploadNotice(`Berkas "${uf.label}" berhasil diperbarui & tersimpan di server.`);
+    } catch (err) {
+      setUploadNotice(
+        `Gagal mengunggah "${file.name}": ${err instanceof Error ? err.message : 'izin ditolak'}`
+      );
+    } finally {
+      setUploadingSlotId(null);
+    }
+  }
+
+  function handleToggleExpandAll() {
+    if (allExpanded) {
+      setExpandedFileItems({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const item of sop.administrasi) {
+      if ((adminEvals[item.id]?.uploadedFiles?.length || 0) > 0) {
+        next[item.id] = true;
+      }
+    }
+    setExpandedFileItems(next);
+  }
 
   const [interviewEvals, setInterviewEvals] = useState<Record<string, InterviewEvaluation>>(() => {
     const copy: Record<string, InterviewEvaluation> = {};
@@ -76,6 +243,7 @@ export function AssessmentDrawer({
     participant.tanggalPelantikan || '2026-04-18'
   );
   const [activeTab, setActiveTab] = useState<'admin' | 'wawancara' | 'pelantikan'>(() => {
+    if (initialTab) return initialTab;
     if (role === 'kwarran') return 'wawancara';
     if (
       role === 'admin_kwarcab' &&
@@ -94,6 +262,7 @@ export function AssessmentDrawer({
   });
 
   const canScoreAdmin = role === 'pelatih_pusdik' || role === 'super_admin';
+  const canReplaceFiles = role === 'gudep' || role === 'admin_kwarcab' || role === 'super_admin';
   const canScoreInterview = canRoleScoreInterviewGolongan(role, participant.golongan);
   const canValidateAndInaugurate = role === 'admin_kwarcab' || role === 'super_admin';
   const canKlarifikasiSubmit =
@@ -250,7 +419,7 @@ export function AssessmentDrawer({
                   : 'border-transparent text-stone-500 hover:text-stone-800'
               }`}
             >
-              Seleksi Administrasi ({sop.administrasi.length})
+              Administrasi & Berkas ({totalUploadedFiles} file)
             </button>
             <button
               onClick={() => setActiveTab('wawancara')}
@@ -352,7 +521,32 @@ export function AssessmentDrawer({
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {activeTab === 'admin' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-stone-50 border border-stone-200 text-xs">
+                <div className="flex items-center gap-2 text-stone-700 min-w-0">
+                  <FileText className="w-4 h-4 text-amber-800 shrink-0" />
+                  <span>
+                    Total <strong>{totalUploadedFiles} file</strong> bukti terlampir. Klik baris
+                    atau tombol <strong>Buka</strong> untuk menampilkan isi file.
+                  </span>
+                </div>
+                {totalUploadedFiles > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleExpandAll}
+                    className="px-2.5 py-1 text-[11px] font-semibold border border-stone-300 bg-white text-stone-800 hover:bg-stone-100 cursor-pointer shrink-0"
+                  >
+                    {allExpanded ? 'Tutup semua daftar' : 'Buka semua daftar'}
+                  </button>
+                )}
+              </div>
+
+              {uploadNotice && (
+                <div className="px-3.5 py-2 text-xs bg-amber-50 border border-amber-200 text-amber-900">
+                  {uploadNotice}
+                </div>
+              )}
+
               {canKlarifikasiSubmit && (
                 <div className="p-4 bg-amber-50 border border-amber-200 space-y-3">
                   <div className="text-xs font-semibold text-amber-900">
@@ -428,16 +622,32 @@ export function AssessmentDrawer({
                           </div>
 
                           {expandedFileItems[item.id] && ev.uploadedFiles && (
-                            <div className="mt-2 border border-stone-200 bg-stone-50 max-h-56 overflow-y-auto divide-y divide-stone-200">
+                            <div className="mt-2 border border-stone-200 bg-stone-50 max-h-64 overflow-y-auto divide-y divide-stone-200">
                               {ev.uploadedFiles.map((uf) => {
-                                const previewUrl = getSessionFilePreview(uf.slotId);
+                                const fileDocId = uf.storageFileId || slotIdToFileDocId(uf.slotId);
+                                const isAvailableLocally = Boolean(
+                                  getCachedEvidencePreview(participant.id, uf.slotId) ||
+                                    getCachedEvidencePreview('draft', uf.slotId)
+                                );
+                                const isAvailableInCloud =
+                                  Boolean(uf.storedInCloud) ||
+                                  cloudFileIds.has(fileDocId) ||
+                                  cloudFileIds.has(uf.slotId);
+                                const isAvailable =
+                                  isAvailableLocally || isAvailableInCloud || Boolean(uf.fileUrl);
                                 return (
                                   <div
                                     key={uf.slotId}
-                                    className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                    className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-[11px] hover:bg-amber-50/40 transition-colors"
                                   >
-                                    <div className="min-w-0">
-                                      <span className="font-medium text-stone-800">{uf.label}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOpenEvidenceFile(uf)}
+                                      className="min-w-0 flex-1 text-left cursor-pointer group"
+                                    >
+                                      <span className="font-semibold text-stone-900 group-hover:text-amber-900 group-hover:underline">
+                                        {uf.label}
+                                      </span>
                                       <span className="mx-1.5 text-stone-300">·</span>
                                       <span className="font-mono text-stone-600 break-all">
                                         {uf.fileName}
@@ -445,18 +655,53 @@ export function AssessmentDrawer({
                                       <span className="ml-1.5 text-stone-400 font-mono">
                                         ({formatFileSize(uf.fileSize)})
                                       </span>
-                                    </div>
-                                    {previewUrl && (
-                                      <a
-                                        href={previewUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 text-amber-800 hover:underline shrink-0"
+                                      {cloudStatusLoaded && (
+                                        <span
+                                          className={`ml-2 text-[10px] font-medium ${
+                                            isAvailable ? 'text-emerald-700' : 'text-stone-400'
+                                          }`}
+                                        >
+                                          {isAvailable ? '· Tersedia' : '· Belum diunggah'}
+                                        </span>
+                                      )}
+                                    </button>
+
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleOpenEvidenceFile(uf)}
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                                          isAvailable
+                                            ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                            : 'border-stone-300 bg-white text-stone-600 hover:bg-stone-100'
+                                        }`}
                                       >
+                                        <Eye className="w-3 h-3" />
                                         Buka
-                                        <ExternalLink className="w-3 h-3" />
-                                      </a>
-                                    )}
+                                      </button>
+                                      {canReplaceFiles && (
+                                        <label
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-stone-300 bg-white text-stone-700 hover:bg-stone-100 cursor-pointer text-[11px] font-medium"
+                                          title="Unggah / ganti file asli ke server"
+                                        >
+                                          <Upload className="w-3 h-3" />
+                                          {uploadingSlotId === uf.slotId ? '...' : 'Ganti'}
+                                          <input
+                                            type="file"
+                                            accept=".pdf,.jpg,.jpeg,.png"
+                                            className="sr-only"
+                                            disabled={uploadingSlotId === uf.slotId}
+                                            onChange={(e) => {
+                                              const file = e.target.files?.[0];
+                                              if (file) {
+                                                void handleReplaceEvidenceFile(item.id, uf, file);
+                                              }
+                                              e.target.value = '';
+                                            }}
+                                          />
+                                        </label>
+                                      )}
+                                    </div>
                                   </div>
                                 );
                               })}
@@ -790,6 +1035,16 @@ export function AssessmentDrawer({
           )}
         </div>
       </div>
+      {previewState && (
+        <EvidencePreviewModal
+          title={previewState.title}
+          subtitle={previewState.subtitle}
+          loading={previewState.loading}
+          error={previewState.error}
+          preview={previewState.preview}
+          onClose={() => setPreviewState(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1157,6 +1157,38 @@ export async function clearAllDataInFirestore(
         }
         const chunks = chunkArray(snap.docs, 400);
         for (const chunk of chunks) {
+          if (colName === 'participants') {
+            for (const d of chunk) {
+              try {
+                const evSnap = await getDocs(
+                  query(collection(db, 'participants', d.id, 'evidenceFiles'), limit(200))
+                );
+                for (const evDoc of evSnap.docs) {
+                  if (Number(evDoc.data().chunkCount || 1) > 1) {
+                    const cSnap = await getDocs(
+                      query(
+                        collection(
+                          db,
+                          'participants',
+                          d.id,
+                          'evidenceFiles',
+                          evDoc.id,
+                          'chunks'
+                        ),
+                        limit(20)
+                      )
+                    );
+                    await Promise.all(
+                      cSnap.docs.map((c) => deleteDoc(c.ref).catch(() => undefined))
+                    );
+                  }
+                  await deleteDoc(evDoc.ref).catch(() => undefined);
+                }
+              } catch {
+                // Ignore subcollection cleanup failures during bulk clear
+              }
+            }
+          }
           const wb = writeBatch(db);
           for (const d of chunk) {
             wb.delete(d.ref);

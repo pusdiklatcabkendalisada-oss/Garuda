@@ -88,6 +88,11 @@ import {
   updateUserProfileInFirestore,
 } from './lib/firebase';
 import {
+  promoteDraftCacheToParticipant,
+  slotIdToFileDocId,
+  uploadParticipantEvidenceFilesToFirestore,
+} from './lib/evidenceStorage';
+import {
   broadcastSliceUpdate,
   subscribeRealtimeSync,
   type SyncSliceKey,
@@ -111,6 +116,7 @@ import type {
   ScheduleStage,
   SelectionBatch,
   StaffInvite,
+  UploadedEvidenceFile,
   UserAccount,
   UserRole,
 } from './types';
@@ -273,6 +279,9 @@ export default function App() {
   const [loginPageMode, setLoginPageMode] = useState<'login' | 'register_gudep'>('login');
   const [registerOpen, setRegisterOpen] = useState(false);
   const [selectedParticipant, setSelectedParticipant] = useState<Participant | null>(null);
+  const [drawerInitialTab, setDrawerInitialTab] = useState<
+    'admin' | 'wawancara' | 'pelantikan' | undefined
+  >(undefined);
   const [printTarget, setPrintTarget] = useState<{ id: string; docType: DocType } | null>(null);
   const [clearSampleModalOpen, setClearSampleModalOpen] = useState(false);
   const [databaseBatchFilter, setDatabaseBatchFilter] = useState<string>('semua');
@@ -1360,7 +1369,7 @@ export default function App() {
     setAuditLogs((prev) => [entry, ...prev]);
   }
 
-  function handleCreateParticipant(newP: Participant) {
+  function handleCreateParticipant(newP: Participant, rawFiles: Record<string, File> = {}) {
     let targetMasterId = newP.masterId;
     let targetIdInduk = newP.idInduk;
     let createdMaster: GarudaMaster | null = null;
@@ -1414,6 +1423,26 @@ export default function App() {
       batchNumber: activeBatch?.batchNumber ?? newP.batchNumber,
     };
 
+    const uploadItems: Array<{ meta: UploadedEvidenceFile; file: File }> = [];
+    for (const ev of Object.values(enrichedParticipant.adminEvaluations || {})) {
+      for (const uf of ev.uploadedFiles || []) {
+        const raw = rawFiles[uf.slotId];
+        if (raw) {
+          uploadItems.push({
+            meta: {
+              ...uf,
+              storageFileId: uf.storageFileId || slotIdToFileDocId(uf.slotId),
+            },
+            file: raw,
+          });
+        }
+      }
+    }
+    const rawSlotIds = Object.keys(rawFiles);
+    if (rawSlotIds.length > 0) {
+      promoteDraftCacheToParticipant(enrichedParticipant.id, rawSlotIds);
+    }
+
     const newParticipation = participantToParticipation(
       enrichedParticipant,
       targetMasterId,
@@ -1452,7 +1481,9 @@ export default function App() {
     );
     setRegisterOpen(false);
     setToast(
-      `Peserta ${newP.namaLengkap} terdaftar (${newP.noRegistrasi} · ${targetIdInduk}). Menyinkronkan ke Cloud Firestore...`
+      uploadItems.length > 0
+        ? `Peserta ${newP.namaLengkap} terdaftar. Mengunggah ${uploadItems.length} berkas ke server...`
+        : `Peserta ${newP.namaLengkap} terdaftar (${newP.noRegistrasi} · ${targetIdInduk}). Menyinkronkan ke Cloud Firestore...`
     );
 
     if (auth.currentUser) {
@@ -1461,10 +1492,61 @@ export default function App() {
         participant: enrichedParticipant,
         participation: newParticipation,
       })
-        .then(() => {
-          setToast(
-            `Peserta ${newP.namaLengkap} (${newP.noRegistrasi}) tersimpan & tersinkron realtime ke Kwarran dan Admin.`
+        .then(async () => {
+          if (uploadItems.length === 0) {
+            setToast(
+              `Peserta ${newP.namaLengkap} (${newP.noRegistrasi}) tersimpan & tersinkron realtime ke Kwarran dan Admin.`
+            );
+            return;
+          }
+
+          const { uploaded, failed } = await uploadParticipantEvidenceFilesToFirestore(
+            enrichedParticipant.id,
+            uploadItems,
+            ({ done, total }) => {
+              setToast(`Mengunggah berkas ${done}/${total} untuk ${newP.namaLengkap}...`);
+            }
           );
+
+          if (uploaded.length > 0) {
+            const uploadedSet = new Set(uploaded);
+            const markUploaded = (p: Participant): Participant => {
+              const nextEvals = { ...p.adminEvaluations };
+              for (const [k, ev] of Object.entries(nextEvals)) {
+                if (!ev.uploadedFiles || ev.uploadedFiles.length === 0) continue;
+                nextEvals[k] = {
+                  ...ev,
+                  uploadedFiles: ev.uploadedFiles.map((uf) => {
+                    const fileId = uf.storageFileId || slotIdToFileDocId(uf.slotId);
+                    return uploadedSet.has(fileId)
+                      ? { ...uf, storageFileId: fileId, storedInCloud: true }
+                      : uf;
+                  }),
+                };
+              }
+              return { ...p, adminEvaluations: nextEvals };
+            };
+            setParticipants((prev) =>
+              prev.map((p) => (p.id === enrichedParticipant.id ? markUploaded(p) : p))
+            );
+            setSelectedParticipant((prev) =>
+              prev && prev.id === enrichedParticipant.id ? markUploaded(prev) : prev
+            );
+          }
+
+          if (failed.length === 0) {
+            setToast(
+              `Peserta ${newP.namaLengkap} (${newP.noRegistrasi}) & ${uploaded.length} berkas tersimpan online dan siap dibuka Pelatih/Admin.`
+            );
+          } else if (uploaded.length > 0) {
+            setToast(
+              `Peserta tersimpan (${uploaded.length} berkas berhasil, ${failed.length} gagal: ${failed[0].reason}). Berkas gagal dapat diunggah ulang via tombol Ganti.`
+            );
+          } else {
+            setToast(
+              `Peserta tersimpan, namun ${failed.length} berkas gagal diunggah (${failed[0].reason}). Unggah ulang lewat tombol Ganti.`
+            );
+          }
         })
         .catch((err) => {
           const msg = err instanceof Error ? err.message : 'izin ditolak atau koneksi terputus';
@@ -1484,7 +1566,9 @@ export default function App() {
         pendingCreateIdsRef.current.masters.delete(createdMaster.id);
       }
       setToast(
-        `Peringatan: Akun Google belum terhubung. ${newP.namaLengkap} hanya tersimpan lokal di perangkat ini.`
+        uploadItems.length > 0
+          ? `Peringatan: Akun Google belum terhubung. ${newP.namaLengkap} dan ${uploadItems.length} berkas hanya tersimpan lokal di perangkat ini.`
+          : `Peringatan: Akun Google belum terhubung. ${newP.namaLengkap} hanya tersimpan lokal di perangkat ini.`
       );
     }
   }
@@ -2754,7 +2838,10 @@ export default function App() {
               appSettings={appSettings}
               onNavigate={handleNavigate}
               onOpenRegister={handleOpenRegister}
-              onSelectParticipant={(p) => setSelectedParticipant(p)}
+              onSelectParticipant={(p) => {
+                setDrawerInitialTab(undefined);
+                setSelectedParticipant(p);
+              }}
             />
           )}
 
@@ -2814,7 +2901,14 @@ export default function App() {
               accounts={accounts}
               registrationLock={registrationLock}
               onOpenRegister={handleOpenRegister}
-              onSelectParticipant={(p) => setSelectedParticipant(p)}
+              onSelectParticipant={(p) => {
+                setDrawerInitialTab(undefined);
+                setSelectedParticipant(p);
+              }}
+              onViewFiles={(p) => {
+                setDrawerInitialTab('admin');
+                setSelectedParticipant(p);
+              }}
               onPrintDocument={handlePrintDocument}
               onAssignAssessor={handleAssignAssessor}
               onToggleRegistrationClosed={handleToggleRegistrationClosed}
@@ -2949,7 +3043,11 @@ export default function App() {
           participant={selectedParticipant}
           role={role}
           accounts={accounts}
-          onClose={() => setSelectedParticipant(null)}
+          initialTab={drawerInitialTab}
+          onClose={() => {
+            setDrawerInitialTab(undefined);
+            setSelectedParticipant(null);
+          }}
           onUpdate={handleUpdateParticipant}
           onPrintDocument={handlePrintDocument}
         />

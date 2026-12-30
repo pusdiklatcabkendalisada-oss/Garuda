@@ -54,6 +54,9 @@ export interface UploadedEvidenceFile {
   uploadedAt: string;
   tkkBidang?: string;
   tkkTingkat?: 'Purwa' | 'Madya' | 'Utama';
+  storageFileId?: string;
+  storedInCloud?: boolean;
+  fileUrl?: string;
 }
 
 export interface EvidenceSubSlot {

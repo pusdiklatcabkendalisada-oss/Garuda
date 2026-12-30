@@ -361,6 +361,41 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "email", "nama", "role", "claimed", "invitedByName", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "EvidenceFile": {
+      "title": "EvidenceFile",
+      "description": "Metadata dan potongan awal berkas bukti administrasi peserta yang diunggah agar dapat dibuka lintas perangkat oleh Pelatih Pusdik dan Admin Kwarcab.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slotId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fileSize": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "dataChunk": { "type": "string", "minLength": 1, "maxLength": 500000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantId", "slotId", "label", "fileName", "fileType", "fileSize", "chunkCount", "dataChunk", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "EvidenceFileChunk": {
+      "title": "EvidenceFileChunk",
+      "description": "Potongan lanjutan (chunk >= 1) berkas bukti administrasi berukuran besar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chunkIndex": { "type": "number" },
+        "dataChunk": { "type": "string", "minLength": 1, "maxLength": 500000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantId", "fileId", "chunkIndex", "dataChunk", "ownerUid", "createdAt"]
     }
   },
   "firestore": {
@@ -403,6 +438,14 @@
     "/participants/{participantId}": {
       "schema": { "$ref": "#/entities/Participant" },
       "description": "Data peserta Uji Kecakapan Pramuka Garuda aktif lintas perangkat."
+    },
+    "/participants/{participantId}/evidenceFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/EvidenceFile" },
+      "description": "Berkas bukti administrasi peserta tersimpan di Cloud Firestore untuk pratinjau lintas perangkat oleh Pelatih Pusdik dan Admin Kwarcab."
+    },
+    "/participants/{participantId}/evidenceFiles/{fileId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/EvidenceFileChunk" },
+      "description": "Potongan lanjutan berkas bukti administrasi berukuran besar."
     },
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },

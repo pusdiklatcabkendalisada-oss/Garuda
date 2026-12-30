@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  FileText,
   Lock,
   Plus,
   Printer,
@@ -35,6 +36,7 @@ interface ParticipantsViewProps {
   registrationLock: RegistrationLockState;
   onOpenRegister: () => void;
   onSelectParticipant: (p: Participant) => void;
+  onViewFiles?: (p: Participant) => void;
   onPrintDocument: (p: Participant, docType: 'kartu' | 'id' | 'sertifikat') => void;
   onAssignAssessor: (
     participantId: string,
@@ -46,6 +48,14 @@ interface ParticipantsViewProps {
   onDistributeAdminRandom: (mode: 'hanya_belum' | 'acak_ulang') => AdminDistributionSummary | null;
 }
 
+function countParticipantFiles(p: Participant): number {
+  let total = 0;
+  for (const ev of Object.values(p.adminEvaluations || {})) {
+    total += ev?.uploadedFiles?.length || 0;
+  }
+  return total;
+}
+
 export function ParticipantsView({
   role,
   scopeText,
@@ -54,6 +64,7 @@ export function ParticipantsView({
   registrationLock,
   onOpenRegister,
   onSelectParticipant,
+  onViewFiles,
   onPrintDocument,
   onAssignAssessor,
   onToggleRegistrationClosed,
@@ -501,6 +512,18 @@ export function ParticipantsView({
                     >
                       {getPrimaryActionLabel(p)}
                     </button>
+                    {onViewFiles &&
+                      (role === 'admin_kwarcab' || role === 'super_admin') && (
+                        <button
+                          type="button"
+                          onClick={() => onViewFiles(p)}
+                          className="min-h-[42px] px-3 py-2 inline-flex items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          title="Pantau semua berkas yang diunggah"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>{countParticipantFiles(p)}</span>
+                        </button>
+                      )}
                     {(role === 'gudep' || role === 'admin_kwarcab' || role === 'super_admin') && (
                       <button
                         type="button"
@@ -645,6 +668,18 @@ export function ParticipantsView({
                     </td>
                     <td className="py-3 px-4 align-top text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {onViewFiles &&
+                          (role === 'admin_kwarcab' || role === 'super_admin') && (
+                            <button
+                              type="button"
+                              onClick={() => onViewFiles(p)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer transition-colors"
+                              title="Pantau & buka semua berkas yang diunggah"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>Berkas ({countParticipantFiles(p)})</span>
+                            </button>
+                          )}
                         <button
                           onClick={() => onSelectParticipant(p)}
                           className="px-3 py-1.5 rounded-lg text-[11px] font-medium border border-stone-300 bg-white text-stone-800 hover:bg-stone-100 cursor-pointer transition-colors"

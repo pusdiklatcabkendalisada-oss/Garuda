@@ -1,6 +1,13 @@
-import React, { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, FileText, Trash2, Upload, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Eye, FileText, Trash2, Upload, X } from 'lucide-react';
 import { formatFileSize, registerSessionFilePreview } from '../data/roleConfig';
+import {
+  cacheSessionEvidenceFile,
+  getCachedEvidencePreview,
+  slotIdToFileDocId,
+  type ResolvedEvidencePreview,
+} from '../lib/evidenceStorage';
+import { EvidencePreviewModal } from './EvidencePreviewModal';
 import {
   checkAgeEligibility,
   formatTanggalIdPanjang,
@@ -31,7 +38,7 @@ interface RegisterModalProps {
   nextSequenceNumber: number;
   garudaMasters?: GarudaMaster[];
   onClose: () => void;
-  onCreate: (participant: Participant) => void;
+  onCreate: (participant: Participant, rawFiles: Record<string, File>) => void;
 }
 
 const ACCEPTED_MIME = '.pdf,.jpg,.jpeg,.png';
@@ -71,6 +78,11 @@ export function RegisterModal({
 
   // Key: slotId -> UploadedEvidenceFile
   const [uploadedMap, setUploadedMap] = useState<Record<string, UploadedEvidenceFile>>({});
+  const rawFilesRef = useRef<Record<string, File>>({});
+  const [previewState, setPreviewState] = useState<{
+    title: string;
+    preview: ResolvedEvidencePreview | null;
+  } | null>(null);
   const [linkedMaster, setLinkedMaster] = useState<GarudaMaster | null>(null);
   const [error, setError] = useState('');
 
@@ -136,7 +148,13 @@ export function RegisterModal({
     file: File,
     tkkTingkat?: 'Utama' | 'Madya' | 'Purwa' | 'Purwa/Madya/Utama'
   ) {
+    if (file.size > 5_500_000) {
+      setError(`Ukuran file "${file.name}" melebihi batas maksimal 5,5 MB.`);
+      return;
+    }
     registerSessionFilePreview(slotId, file);
+    cacheSessionEvidenceFile('draft', slotId, file, label);
+    rawFilesRef.current[slotId] = file;
     const meta: UploadedEvidenceFile = {
       slotId,
       label,
@@ -144,6 +162,7 @@ export function RegisterModal({
       fileSize: file.size,
       fileType: file.type || 'application/octet-stream',
       uploadedAt: new Date().toISOString().slice(0, 10),
+      storageFileId: slotIdToFileDocId(slotId),
       tkkTingkat:
         tkkTingkat === 'Utama' || tkkTingkat === 'Madya' || tkkTingkat === 'Purwa'
           ? tkkTingkat
@@ -154,11 +173,18 @@ export function RegisterModal({
   }
 
   function removeFile(slotId: string) {
+    delete rawFilesRef.current[slotId];
     setUploadedMap((prev) => {
       const next = { ...prev };
       delete next[slotId];
       return next;
     });
+  }
+
+  function openDraftPreview(slotId: string, label: string) {
+    const cached = getCachedEvidencePreview('draft', slotId);
+    if (!cached) return;
+    setPreviewState({ title: label, preview: cached });
   }
 
   function handleBulkTkkUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -172,7 +198,10 @@ export function RegisterModal({
       for (const slot of emptySlots) {
         if (fileIdx >= files.length) break;
         const file = files[fileIdx++];
+        if (file.size > 5_500_000) continue;
         registerSessionFilePreview(slot.slotId, file);
+        cacheSessionEvidenceFile('draft', slot.slotId, file, slot.label);
+        rawFilesRef.current[slot.slotId] = file;
         next[slot.slotId] = {
           slotId: slot.slotId,
           label: slot.label,
@@ -180,6 +209,7 @@ export function RegisterModal({
           fileSize: file.size,
           fileType: file.type || 'application/octet-stream',
           uploadedAt: new Date().toISOString().slice(0, 10),
+          storageFileId: slotIdToFileDocId(slot.slotId),
           tkkTingkat:
             slot.tingkat === 'Utama' || slot.tingkat === 'Madya' || slot.tingkat === 'Purwa'
               ? slot.tingkat
@@ -280,7 +310,7 @@ export function RegisterModal({
       interviewEvaluations,
     };
 
-    onCreate(newParticipant);
+    onCreate(newParticipant, { ...rawFilesRef.current });
   }
 
   return (
@@ -655,14 +685,24 @@ export function RegisterModal({
                                 />
                               </label>
                               {existing && (
-                                <button
-                                  type="button"
-                                  onClick={() => removeFile(slot.id)}
-                                  className="p-1.5 text-stone-500 hover:text-red-700 cursor-pointer"
-                                  aria-label={`Hapus ${slot.label}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openDraftPreview(slot.id, slot.label)}
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    Lihat
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeFile(slot.id)}
+                                    className="p-1.5 text-stone-500 hover:text-red-700 cursor-pointer"
+                                    aria-label={`Hapus ${slot.label}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
                               )}
                             </div>
                           </div>
@@ -740,14 +780,25 @@ export function RegisterModal({
                                     />
                                   </label>
                                   {existing && (
-                                    <button
-                                      type="button"
-                                      onClick={() => removeFile(tkk.slotId)}
-                                      className="p-1 text-stone-400 hover:text-red-700 cursor-pointer"
-                                      aria-label={`Hapus ${tkk.label}`}
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openDraftPreview(tkk.slotId, tkk.label)}
+                                        className="px-1.5 py-1 border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                        aria-label={`Lihat ${tkk.label}`}
+                                        title="Lihat file"
+                                      >
+                                        <Eye className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => removeFile(tkk.slotId)}
+                                        className="p-1 text-stone-400 hover:text-red-700 cursor-pointer"
+                                        aria-label={`Hapus ${tkk.label}`}
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </>
                                   )}
                                 </div>
                               </div>
@@ -789,6 +840,15 @@ export function RegisterModal({
           </form>
         )}
       </div>
+      {previewState && (
+        <EvidencePreviewModal
+          title={previewState.title}
+          loading={false}
+          error={null}
+          preview={previewState.preview}
+          onClose={() => setPreviewState(null)}
+        />
+      )}
     </div>
   );
 }
