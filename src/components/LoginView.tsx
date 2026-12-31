@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, CalendarDays, LogIn, UserPlus } from 'lucide-react';
+import { ArrowLeft, CalendarDays, LogIn, UserPlus, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
 import { formatTanggalIdPanjang, KWARRAN_BOJONEGORO } from '../data/sopData';
@@ -21,6 +21,8 @@ interface LoginViewProps {
   accounts: UserAccount[];
   pelantikanDate: string;
   appSettings?: AppSettings;
+  sessionNotice?: string | null;
+  onDismissSessionNotice?: () => void;
   onLoginSuccess: (account: UserAccount) => void;
   onRegisterGudep: (account: UserAccount) => void;
   onBackToApp?: () => void;
@@ -53,6 +55,8 @@ export function LoginView({
   initialMode = 'login',
   pelantikanDate,
   appSettings = DEFAULT_APP_SETTINGS,
+  sessionNotice,
+  onDismissSessionNotice,
   onLoginSuccess,
   onRegisterGudep,
   onBackToApp,
@@ -316,6 +320,25 @@ export function LoginView({
 
           {mode === 'login' ? (
             <div className="bg-white border border-stone-200/90 rounded-2xl shadow-[0_2px_8px_rgba(28,25,23,0.04)] p-6 space-y-5">
+              {sessionNotice && (
+                <div
+                  role="status"
+                  className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 leading-relaxed flex items-start justify-between gap-2"
+                >
+                  <span>{sessionNotice}</span>
+                  {onDismissSessionNotice && (
+                    <button
+                      type="button"
+                      onClick={onDismissSessionNotice}
+                      aria-label="Tutup pesan"
+                      className="text-amber-700 hover:text-amber-950 cursor-pointer shrink-0 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+
               {authError && (
                 <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 leading-relaxed">
                   {authError}

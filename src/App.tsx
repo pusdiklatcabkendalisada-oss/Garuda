@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   BookOpen,
   CalendarDays,
+  Clock,
   Database,
   GitBranch,
   Layers,
@@ -133,6 +134,9 @@ const STORAGE_KEY_BATCHES = 'sigaruda_bjn_batches_v1';
 const STORAGE_KEY_INTERVIEW_TEMPLATES = 'sigaruda_bjn_interview_templates_v1';
 const STORAGE_KEY_APP_SETTINGS = 'sigaruda_bjn_app_settings_v1';
 const STORAGE_KEY_CLEAR_REV = 'sigaruda_bjn_clear_rev_v1';
+const STORAGE_KEY_LAST_ACTIVITY = 'sigaruda_bjn_last_activity_v1';
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 menit tidak ada aktivitas
+const IDLE_WARNING_MS = 60 * 1000; // Peringatan 60 detik sebelum sesi ditutup
 const DEFAULT_LOCK: RegistrationLockState = {
   registrationClosed: false,
   dataFinalized: false,
@@ -286,6 +290,8 @@ export default function App() {
   const [clearSampleModalOpen, setClearSampleModalOpen] = useState(false);
   const [databaseBatchFilter, setDatabaseBatchFilter] = useState<string>('semua');
   const [toast, setToast] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [idleCountdownSec, setIdleCountdownSec] = useState<number | null>(null);
   const [fbEmailUnverified, setFbEmailUnverified] = useState(false);
   const [fbAuthUid, setFbAuthUid] = useState<string | null>(null);
   const [fbAuthEmailVerified, setFbAuthEmailVerified] = useState(false);
@@ -1139,18 +1145,161 @@ export default function App() {
           ? `Penugasan Penilai Admin (${scopedParticipants.length} peserta)${batchSuffix}`
           : 'Seluruh Kwartir Ranting Bojonegoro';
 
-  function handleLogout() {
+  function performLogout(reason: 'manual' | 'idle') {
     setCurrentUserId(null);
     setStaffInvites([]);
     setSelectedParticipant(null);
+    setDrawerInitialTab(undefined);
     setRegisterOpen(false);
     setMobileMenuOpen(false);
+    setClearSampleModalOpen(false);
+    setPrintTarget(null);
     setDatabaseBatchFilter('semua');
     setLoginPageMode('login');
     setFbEmailUnverified(false);
+    setIdleCountdownSec(null);
+    try {
+      localStorage.removeItem(STORAGE_KEY_LAST_ACTIVITY);
+    } catch {
+      // ignore storage errors
+    }
     void signOutFirebase();
-    setToast('Anda telah keluar dari akun.');
+    if (reason === 'idle') {
+      const msg =
+        'Sesi ditutup otomatis karena tidak ada aktivitas selama 15 menit. Silakan masuk kembali.';
+      setSessionNotice(msg);
+      setToast('Sesi ditutup otomatis karena tidak ada aktivitas.');
+    } else {
+      setSessionNotice(null);
+      setToast('Anda telah keluar dari akun.');
+    }
   }
+
+  function handleLogout() {
+    performLogout('manual');
+  }
+
+  const performLogoutRef = useRef(performLogout);
+  performLogoutRef.current = performLogout;
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const idleWarningActiveRef = useRef<boolean>(false);
+  idleWarningActiveRef.current = idleCountdownSec !== null;
+
+  function resetIdleActivity() {
+    const now = Date.now();
+    lastActivityAtRef.current = now;
+    setIdleCountdownSec(null);
+    try {
+      localStorage.setItem(STORAGE_KEY_LAST_ACTIVITY, String(now));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  useEffect(() => {
+    if (!currentUser) {
+      setIdleCountdownSec(null);
+      return;
+    }
+
+    const startNow = Date.now();
+    lastActivityAtRef.current = startNow;
+    try {
+      localStorage.setItem(STORAGE_KEY_LAST_ACTIVITY, String(startNow));
+    } catch {
+      // ignore storage errors
+    }
+
+    let lastWriteAt = startNow;
+    const markActivity = () => {
+      // Do not dismiss the warning modal via accidental mouse bump; require explicit button click
+      if (idleWarningActiveRef.current) return;
+      const now = Date.now();
+      let stored = 0;
+      try {
+        stored = Number(localStorage.getItem(STORAGE_KEY_LAST_ACTIVITY) || 0) || 0;
+      } catch {
+        stored = 0;
+      }
+      if (now - Math.max(lastActivityAtRef.current, stored) >= IDLE_TIMEOUT_MS) {
+        performLogoutRef.current('idle');
+        return;
+      }
+      lastActivityAtRef.current = now;
+      if (now - lastWriteAt > 3000) {
+        lastWriteAt = now;
+        try {
+          localStorage.setItem(STORAGE_KEY_LAST_ACTIVITY, String(now));
+        } catch {
+          // ignore storage errors
+        }
+      }
+    };
+
+    const readLatestActivity = () => {
+      let stored = 0;
+      try {
+        stored = Number(localStorage.getItem(STORAGE_KEY_LAST_ACTIVITY) || 0) || 0;
+      } catch {
+        stored = 0;
+      }
+      return Math.max(lastActivityAtRef.current, stored);
+    };
+
+    const checkIdle = () => {
+      const idleMs = Date.now() - readLatestActivity();
+      if (idleMs >= IDLE_TIMEOUT_MS) {
+        performLogoutRef.current('idle');
+        return;
+      }
+      if (idleMs >= IDLE_TIMEOUT_MS - IDLE_WARNING_MS) {
+        const remainingSec = Math.max(1, Math.ceil((IDLE_TIMEOUT_MS - idleMs) / 1000));
+        setIdleCountdownSec(remainingSec);
+      } else {
+        setIdleCountdownSec((prev) => (prev !== null ? null : prev));
+      }
+    };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== STORAGE_KEY_LAST_ACTIVITY) return;
+      if (!e.newValue) return;
+      const otherTs = Number(e.newValue) || 0;
+      if (otherTs > lastActivityAtRef.current) {
+        lastActivityAtRef.current = otherTs;
+        setIdleCountdownSec(null);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdle();
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'mousemove',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, markActivity, { passive: true });
+    }
+    window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    const intervalId = window.setInterval(checkIdle, 1000);
+    return () => {
+      window.clearInterval(intervalId);
+      for (const evt of events) {
+        window.removeEventListener(evt, markActivity);
+      }
+      window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [currentUser?.id]);
 
   function handleLoginSuccess(account: UserAccount) {
     setAccounts((prev) => {
@@ -1162,6 +1311,14 @@ export default function App() {
       }
       return [account, ...prev];
     });
+    setSessionNotice(null);
+    setIdleCountdownSec(null);
+    lastActivityAtRef.current = Date.now();
+    try {
+      localStorage.setItem(STORAGE_KEY_LAST_ACTIVITY, String(lastActivityAtRef.current));
+    } catch {
+      // ignore storage errors
+    }
     setCurrentUserId(account.id);
     setDatabaseBatchFilter('semua');
     if (account.kwarran) {
@@ -2677,6 +2834,8 @@ export default function App() {
           accounts={accounts}
           pelantikanDate={pelantikanDate}
           appSettings={appSettings}
+          sessionNotice={sessionNotice}
+          onDismissSessionNotice={() => setSessionNotice(null)}
           onLoginSuccess={handleLoginSuccess}
           onRegisterGudep={handleRegisterGudep}
         />
@@ -3261,6 +3420,53 @@ export default function App() {
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Ya, Kosongkan Sekarang
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Idle Session Timeout Warning Modal */}
+      {idleCountdownSec !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="idle-timeout-title"
+          className="no-print fixed inset-0 z-[70] bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-stone-200 rounded-2xl shadow-xl w-full max-w-sm p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                <Clock className="w-5 h-5 text-amber-800" />
+              </div>
+              <div>
+                <h3 id="idle-timeout-title" className="text-base font-bold text-stone-900">
+                  Sesi Akan Ditutup Otomatis
+                </h3>
+                <p className="text-xs text-stone-600 mt-1 leading-relaxed">
+                  Tidak ada aktivitas terdeteksi. Demi keamanan akun, aplikasi akan keluar otomatis
+                  dalam{' '}
+                  <strong className="font-mono text-amber-900 tabular-nums">
+                    {idleCountdownSec} detik
+                  </strong>
+                  .
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 cursor-pointer"
+              >
+                Keluar Sekarang
+              </button>
+              <button
+                type="button"
+                onClick={resetIdleActivity}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer"
+              >
+                Lanjutkan Sesi
               </button>
             </div>
           </div>
