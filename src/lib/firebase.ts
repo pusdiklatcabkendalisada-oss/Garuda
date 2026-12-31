@@ -479,7 +479,7 @@ export async function getFirebaseUserRoleInfo(): Promise<{
     // continue checking users/{uid}
   }
   try {
-    const userSnap = await getDoc(doc(db, 'users', user.uid));
+    const userSnap = await getDocFromServer(doc(db, 'users', user.uid));
     if (userSnap.exists()) {
       const data = userSnap.data();
       const role = data.role as UserAccount['role'];
@@ -1085,8 +1085,15 @@ export async function pushParticipantToFirestore(
       await setDoc(ref, createPayload);
       return;
     }
-    console.error('Firestore realtime participant push failed:', err);
-    throw err;
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const baseMsg = err instanceof Error ? err.message : String(err || '');
+    console.error(`Firestore realtime participant push failed [participants/${p.id}]:`, err);
+    const wrapped = new Error(`[participants/${p.id}${code ? ` · ${code}` : ''}] ${baseMsg}`);
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
   }
 }
 
@@ -1356,8 +1363,20 @@ export async function pushParticipationToFirestore(
       await setDoc(ref, createPayload);
       return;
     }
-    console.error('Firestore realtime participation push failed:', err);
-    throw err;
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const baseMsg = err instanceof Error ? err.message : String(err || '');
+    console.error(
+      `Firestore realtime participation push failed [garudaParticipation/${p.id}]:`,
+      err
+    );
+    const wrapped = new Error(
+      `[garudaParticipation/${p.id}${code ? ` · ${code}` : ''}] ${baseMsg}`
+    );
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
   }
 }
 

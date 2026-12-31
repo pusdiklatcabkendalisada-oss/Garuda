@@ -74,6 +74,7 @@ import {
   deleteStaffInviteFromFirestore,
   fetchStaffInviteForCurrentUser,
   fetchUserProfileFromFirestore,
+  getFirebaseUserRoleInfo,
   isBootstrappedAdminEmail,
   pushAppConfigToFirestore,
   pushAuditLogToFirestore,
@@ -1860,27 +1861,9 @@ export default function App() {
 
     try {
       await pushParticipantToFirestore(updated, false);
-      if (updatedParticipations.length > 0) {
-        await Promise.all(
-          updatedParticipations.map((gp) => pushParticipationToFirestore(gp, false))
-        );
-      }
       lastRemoteDocsRef.current.participants.set(updated.id, JSON.stringify(updated));
-      for (const gp of updatedParticipations) {
-        lastRemoteDocsRef.current.garudaParticipations.set(gp.id, JSON.stringify(gp));
-      }
-      appendAuditLog(
-        'UPDATE_PARTICIPATION',
-        'garudaParticipation',
-        updated.noRegistrasi,
-        `Pembaruan status/penilaian ${updated.namaLengkap} (${updated.noRegistrasi}) menjadi "${statusLabel}".`,
-        2026
-      );
-      setToast(
-        `Perubahan ${updated.namaLengkap} (${statusLabel}) tersimpan & tersinkron realtime ke semua akun.`
-      );
     } catch (err) {
-      // Restore previous snapshot references & revert optimistic state so failed saves are never faked
+      // Restore previous snapshot references & revert optimistic state so failed primary saves are never faked
       if (prevParticipantJson !== undefined) {
         prevDocsForFirestoreRef.current.participants.set(updated.id, prevParticipantJson);
       } else {
@@ -1908,20 +1891,79 @@ export default function App() {
       }
 
       const rawMsg = err instanceof Error ? err.message : String(err || '');
-      const friendlyMsg = /permission-denied|insufficient permissions/i.test(rawMsg)
-        ? 'Izin ditolak oleh Cloud Firestore. Pastikan akun Anda sudah berstatus disetujui oleh Admin Kwarcab, lalu coba masuk ulang.'
-        : /unavailable|network|offline/i.test(rawMsg)
-          ? 'Koneksi ke Cloud Firestore terputus. Periksa jaringan internet Anda lalu coba simpan lagi.'
-          : /invalid-argument/i.test(rawMsg)
-            ? 'Format data penilaian tidak valid untuk disimpan ke server.'
-            : rawMsg || 'Terjadi kesalahan saat menyimpan ke Cloud Firestore.';
+      let friendlyMsg: string;
+      if (/permission-denied|insufficient permissions/i.test(rawMsg)) {
+        const roleInfo = await getFirebaseUserRoleInfo().catch(() => null);
+        if (roleInfo && !roleInfo.hasProfile) {
+          friendlyMsg = `Profil akun Anda belum tercatat di Cloud Firestore (${rawMsg}). Hubungi Admin Kwarcab untuk mendaftarkan ulang akun.`;
+        } else if (roleInfo && roleInfo.status !== 'disetujui') {
+          friendlyMsg = `Status akun Anda di server Cloud Firestore adalah "${roleInfo.status || 'kosong'}" (belum "disetujui"). Minta Admin Kwarcab menyetujui ulang akun Anda.`;
+        } else if (roleInfo && !roleInfo.isStaff && !roleInfo.isAdmin) {
+          friendlyMsg = `Peran akun Anda di server tercatat sebagai "${roleInfo.role || 'tidak diketahui'}", sehingga belum memiliki izin menilai.`;
+        } else {
+          friendlyMsg = `Aturan Cloud Firestore menolak penyimpanan meskipun akun Anda sudah disetujui (${roleInfo?.role || 'staf'}). Detail: ${rawMsg}`;
+        }
+      } else if (/unavailable|network|offline/i.test(rawMsg)) {
+        friendlyMsg =
+          'Koneksi ke Cloud Firestore terputus. Periksa jaringan internet Anda lalu coba simpan lagi.';
+      } else if (/invalid-argument/i.test(rawMsg)) {
+        friendlyMsg = `Format data penilaian tidak valid untuk disimpan ke server (${rawMsg}).`;
+      } else {
+        friendlyMsg = rawMsg || 'Terjadi kesalahan saat menyimpan ke Cloud Firestore.';
+      }
       setToast(`Gagal menyimpan ${updated.namaLengkap}: ${friendlyMsg}`);
-      throw new Error(friendlyMsg);
-    } finally {
       inFlightUpdateIdsRef.current.participants.delete(updated.id);
       for (const gp of updatedParticipations) {
         inFlightUpdateIdsRef.current.participations.delete(gp.id);
       }
+      throw new Error(friendlyMsg);
+    }
+
+    // Primary participant save succeeded! Now sync secondary garudaParticipation recap without reverting primary state.
+    let recapSyncWarning: string | null = null;
+    if (updatedParticipations.length > 0) {
+      try {
+        await Promise.all(
+          updatedParticipations.map((gp) => pushParticipationToFirestore(gp, false))
+        );
+        for (const gp of updatedParticipations) {
+          lastRemoteDocsRef.current.garudaParticipations.set(gp.id, JSON.stringify(gp));
+        }
+      } catch (gpErr) {
+        const gpRawMsg = gpErr instanceof Error ? gpErr.message : String(gpErr || '');
+        console.warn('Secondary garudaParticipation sync failed (primary saved):', gpErr);
+        for (const gp of updatedParticipations) {
+          const oldGpJson = prevGpJsonMap.get(gp.id);
+          if (oldGpJson !== undefined) {
+            prevDocsForFirestoreRef.current.garudaParticipations.set(gp.id, oldGpJson);
+          } else {
+            prevDocsForFirestoreRef.current.garudaParticipations.delete(gp.id);
+          }
+        }
+        recapSyncWarning = gpRawMsg;
+      }
+    }
+
+    inFlightUpdateIdsRef.current.participants.delete(updated.id);
+    for (const gp of updatedParticipations) {
+      inFlightUpdateIdsRef.current.participations.delete(gp.id);
+    }
+
+    appendAuditLog(
+      'UPDATE_PARTICIPATION',
+      'garudaParticipation',
+      updated.noRegistrasi,
+      `Pembaruan status/penilaian ${updated.namaLengkap} (${updated.noRegistrasi}) menjadi "${statusLabel}".`,
+      2026
+    );
+    if (recapSyncWarning) {
+      setToast(
+        `Peringatan: Nilai ${updated.namaLengkap} (${statusLabel}) sudah tersimpan & realtime, tetapi sinkronisasi rekap partisipasi gagal (${recapSyncWarning}).`
+      );
+    } else {
+      setToast(
+        `Perubahan ${updated.namaLengkap} (${statusLabel}) tersimpan & tersinkron realtime ke semua akun.`
+      );
     }
   }
 
