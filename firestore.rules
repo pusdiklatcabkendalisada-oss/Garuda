@@ -549,6 +549,76 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidStaffParticipantUpdate(existingData, incomingData) {
+      let affected = incomingData.diff(existingData).affectedKeys();
+      return incomingData.updatedAt == request.time &&
+        affected.hasOnly([
+          'status',
+          'adminEvaluations',
+          'adminReviewer',
+          'adminReviewDate',
+          'adminSummaryNote',
+          'interviewEvaluations',
+          'interviewReviewer',
+          'interviewReviewDate',
+          'interviewSummaryNote',
+          'interviewAverage',
+          'klarifikasiNote',
+          'gelarKaryaJudul',
+          'nomorSk',
+          'nomorSertifikat',
+          'nomorIdPelantikan',
+          'sesiPelantikan',
+          'tanggalPelantikan',
+          'assignedAdminAssessorId',
+          'updatedAt'
+        ]) &&
+        (!affected.hasAny(['status']) || isValidParticipantStatus(incomingData.status)) &&
+        (!affected.hasAny(['adminEvaluations']) || !('adminEvaluations' in incomingData) || incomingData.adminEvaluations is map) &&
+        (!affected.hasAny(['adminReviewer']) || isOptString(incomingData, 'adminReviewer', 120)) &&
+        (!affected.hasAny(['adminReviewDate']) || isOptString(incomingData, 'adminReviewDate', 32)) &&
+        (!affected.hasAny(['adminSummaryNote']) || isOptString(incomingData, 'adminSummaryNote', 500)) &&
+        (!affected.hasAny(['interviewEvaluations']) || !('interviewEvaluations' in incomingData) || incomingData.interviewEvaluations is map) &&
+        (!affected.hasAny(['interviewReviewer']) || isOptString(incomingData, 'interviewReviewer', 120)) &&
+        (!affected.hasAny(['interviewReviewDate']) || isOptString(incomingData, 'interviewReviewDate', 32)) &&
+        (!affected.hasAny(['interviewSummaryNote']) || isOptString(incomingData, 'interviewSummaryNote', 500)) &&
+        (!affected.hasAny(['interviewAverage']) || isOptNumber(incomingData, 'interviewAverage', 0, 100)) &&
+        (!affected.hasAny(['klarifikasiNote']) || isOptString(incomingData, 'klarifikasiNote', 500)) &&
+        (!affected.hasAny(['gelarKaryaJudul']) || isOptString(incomingData, 'gelarKaryaJudul', 200)) &&
+        (!affected.hasAny(['nomorSk']) || isOptString(incomingData, 'nomorSk', 80)) &&
+        (!affected.hasAny(['nomorSertifikat']) || isOptString(incomingData, 'nomorSertifikat', 80)) &&
+        (!affected.hasAny(['nomorIdPelantikan']) || isOptString(incomingData, 'nomorIdPelantikan', 64)) &&
+        (!affected.hasAny(['sesiPelantikan']) || isOptString(incomingData, 'sesiPelantikan', 64)) &&
+        (!affected.hasAny(['tanggalPelantikan']) || isOptString(incomingData, 'tanggalPelantikan', 10)) &&
+        (!affected.hasAny(['assignedAdminAssessorId']) || isOptString(incomingData, 'assignedAdminAssessorId', 128));
+    }
+
+    function isValidStaffParticipationUpdate(existingData, incomingData) {
+      let affected = incomingData.diff(existingData).affectedKeys();
+      return incomingData.updatedAt == request.time &&
+        affected.hasOnly([
+          'status',
+          'interviewAverage',
+          'adminReviewer',
+          'interviewReviewer',
+          'gelarKaryaJudul',
+          'nomorSk',
+          'nomorSertifikat',
+          'nomorIdPelantikan',
+          'tanggalPelantikan',
+          'updatedAt'
+        ]) &&
+        (!affected.hasAny(['status']) || isValidParticipantStatus(incomingData.status)) &&
+        (!affected.hasAny(['interviewAverage']) || isOptNumber(incomingData, 'interviewAverage', 0, 100)) &&
+        (!affected.hasAny(['adminReviewer']) || isOptString(incomingData, 'adminReviewer', 120)) &&
+        (!affected.hasAny(['interviewReviewer']) || isOptString(incomingData, 'interviewReviewer', 120)) &&
+        (!affected.hasAny(['gelarKaryaJudul']) || isOptString(incomingData, 'gelarKaryaJudul', 200)) &&
+        (!affected.hasAny(['nomorSk']) || isOptString(incomingData, 'nomorSk', 80)) &&
+        (!affected.hasAny(['nomorSertifikat']) || isOptString(incomingData, 'nomorSertifikat', 80)) &&
+        (!affected.hasAny(['nomorIdPelantikan']) || isOptString(incomingData, 'nomorIdPelantikan', 64)) &&
+        (!affected.hasAny(['tanggalPelantikan']) || !('tanggalPelantikan' in incomingData) || isValidDateStr(incomingData.tanggalPelantikan));
+    }
+
     function isValidAppConfig(data) {
       return data.keys().hasAll(['id', 'kind', 'payload', 'updatedByUid', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'kind', 'payload', 'updatedByUid', 'updatedAt']) &&
@@ -824,16 +894,29 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/garudaMaster/$(incoming().masterId)) &&
         (isAdmin() || incoming().isArchivedPeriod == false);
       allow update: if isValidId(participationId) && isSignedIn() &&
-        isValidGarudaParticipation(incoming()) &&
-        incoming().id == existing().id &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().tahunSeleksi == existing().tahunSeleksi &&
-        incoming().noRegistrasi == existing().noRegistrasi &&
         incoming().updatedAt == request.time &&
         (
-          // Admin Kwarcab / Super Admin may re-link masterId during verified duplicate merge or update statuses
-          isAdmin() || isStaffReviewer() || (
+          (
+            isAdmin() && (
+              isValidStaffParticipationUpdate(existing(), incoming()) || (
+                isValidGarudaParticipation(incoming()) &&
+                incoming().id == existing().id &&
+                incoming().ownerUid == existing().ownerUid &&
+                incoming().createdAt == existing().createdAt &&
+                incoming().tahunSeleksi == existing().tahunSeleksi &&
+                incoming().noRegistrasi == existing().noRegistrasi
+              )
+            )
+          ) || (
+            isStaffReviewer() &&
+            isValidStaffParticipationUpdate(existing(), incoming())
+          ) || (
+            isValidGarudaParticipation(incoming()) &&
+            incoming().id == existing().id &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().tahunSeleksi == existing().tahunSeleksi &&
+            incoming().noRegistrasi == existing().noRegistrasi &&
             existing().isArchivedPeriod == false &&
             existing().ownerUid == request.auth.uid &&
             incoming().masterId == existing().masterId &&
@@ -941,13 +1024,25 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(participantId) && isSignedIn() &&
-        isValidParticipant(incoming()) &&
-        incoming().id == existing().id &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() || isStaffReviewer() || (
+          (
+            isAdmin() && (
+              isValidStaffParticipantUpdate(existing(), incoming()) || (
+                isValidParticipant(incoming()) &&
+                incoming().id == existing().id &&
+                incoming().ownerUid == existing().ownerUid &&
+                incoming().createdAt == existing().createdAt
+              )
+            )
+          ) || (
+            isStaffReviewer() &&
+            isValidStaffParticipantUpdate(existing(), incoming())
+          ) || (
+            isValidParticipant(incoming()) &&
+            incoming().id == existing().id &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().createdAt == existing().createdAt &&
             existing().ownerUid == request.auth.uid &&
             incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly([

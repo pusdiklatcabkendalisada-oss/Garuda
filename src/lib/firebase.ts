@@ -1097,6 +1097,110 @@ export async function pushParticipantToFirestore(
   }
 }
 
+function buildParticipantAssessmentPatch(p: Participant) {
+  return {
+    status: p.status,
+    adminEvaluations: stripUndefinedDeep(p.adminEvaluations || {}),
+    ...(typeof p.adminReviewer === 'string'
+      ? { adminReviewer: clampStr(p.adminReviewer, 120) }
+      : {}),
+    ...(typeof p.adminReviewDate === 'string'
+      ? { adminReviewDate: clampStr(p.adminReviewDate, 32) }
+      : {}),
+    ...(typeof p.adminSummaryNote === 'string'
+      ? { adminSummaryNote: clampStr(p.adminSummaryNote, 500) }
+      : {}),
+    interviewEvaluations: stripUndefinedDeep(p.interviewEvaluations || {}),
+    ...(typeof p.interviewReviewer === 'string'
+      ? { interviewReviewer: clampStr(p.interviewReviewer, 120) }
+      : {}),
+    ...(typeof p.interviewReviewDate === 'string'
+      ? { interviewReviewDate: clampStr(p.interviewReviewDate, 32) }
+      : {}),
+    ...(typeof p.interviewSummaryNote === 'string'
+      ? { interviewSummaryNote: clampStr(p.interviewSummaryNote, 500) }
+      : {}),
+    ...(typeof p.interviewAverage === 'number' && Number.isFinite(p.interviewAverage)
+      ? { interviewAverage: Math.max(0, Math.min(100, p.interviewAverage)) }
+      : {}),
+    ...(typeof p.klarifikasiNote === 'string'
+      ? { klarifikasiNote: clampStr(p.klarifikasiNote, 500) }
+      : {}),
+    ...(typeof p.gelarKaryaJudul === 'string'
+      ? { gelarKaryaJudul: clampStr(p.gelarKaryaJudul, 200) }
+      : {}),
+    ...(typeof p.nomorSk === 'string' ? { nomorSk: clampStr(p.nomorSk, 80) } : {}),
+    ...(typeof p.nomorSertifikat === 'string'
+      ? { nomorSertifikat: clampStr(p.nomorSertifikat, 80) }
+      : {}),
+    ...(typeof p.nomorIdPelantikan === 'string'
+      ? { nomorIdPelantikan: clampStr(p.nomorIdPelantikan, 64) }
+      : {}),
+    ...(typeof p.sesiPelantikan === 'string'
+      ? { sesiPelantikan: clampStr(p.sesiPelantikan, 64) }
+      : {}),
+    ...(typeof p.tanggalPelantikan === 'string' &&
+    (p.tanggalPelantikan === '' || /^\d{4}-\d{2}-\d{2}$/.test(p.tanggalPelantikan))
+      ? { tanggalPelantikan: p.tanggalPelantikan }
+      : {}),
+    ...(typeof p.assignedAdminAssessorId === 'string'
+      ? { assignedAdminAssessorId: clampStr(p.assignedAdminAssessorId, 128) }
+      : {}),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export async function pushParticipantAssessmentToFirestore(p: Participant): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const ref = doc(db, 'participants', p.id);
+  const patchPayload = buildParticipantAssessmentPatch(p);
+  try {
+    await updateDoc(ref, patchPayload);
+  } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      const createPayload = {
+        ...buildParticipantDocPayload(p, uid),
+        createdAt: serverTimestamp(),
+      };
+      await setDoc(ref, createPayload);
+      return;
+    }
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const baseMsg = err instanceof Error ? err.message : String(err || '');
+    console.error(`Firestore assessment patch failed [participants/${p.id}]:`, err);
+    const wrapped = new Error(`[participants/${p.id}${code ? ` · ${code}` : ''}] ${baseMsg}`);
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
+  }
+}
+
+export async function getParticipantWriteDiagnostic(participantId: string): Promise<string> {
+  try {
+    const snap = await getDocFromServer(doc(db, 'participants', participantId));
+    if (!snap.exists()) return 'dokumen tidak ditemukan di server';
+    const data = snap.data() as Record<string, unknown>;
+    const nullFields = Object.entries(data)
+      .filter(([, v]) => v === null)
+      .map(([k]) => k)
+      .slice(0, 6);
+    const parts = [
+      `idMatch=${data.id === participantId}`,
+      `hasOwner=${Boolean(data.ownerUid)}`,
+      `hasCreatedAt=${data.createdAt instanceof Timestamp}`,
+      `status=${typeof data.status === 'string' ? data.status : typeof data.status}`,
+      `db=${firebaseConfig.firestoreDatabaseId}`,
+    ];
+    if (nullFields.length > 0) parts.push(`null=[${nullFields.join(',')}]`);
+    return parts.join(', ');
+  } catch {
+    return 'diagnostik server tidak tersedia';
+  }
+}
+
 export async function deleteParticipantFromFirestore(participantId: string): Promise<void> {
   if (!auth.currentUser) return;
   try {
@@ -1370,6 +1474,70 @@ export async function pushParticipationToFirestore(
     const baseMsg = err instanceof Error ? err.message : String(err || '');
     console.error(
       `Firestore realtime participation push failed [garudaParticipation/${p.id}]:`,
+      err
+    );
+    const wrapped = new Error(
+      `[garudaParticipation/${p.id}${code ? ` · ${code}` : ''}] ${baseMsg}`
+    );
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
+  }
+}
+
+function buildParticipationStatusPatch(p: GarudaParticipation) {
+  return {
+    status: p.status,
+    ...(typeof p.interviewAverage === 'number' && Number.isFinite(p.interviewAverage)
+      ? { interviewAverage: Math.max(0, Math.min(100, p.interviewAverage)) }
+      : {}),
+    ...(typeof p.adminReviewer === 'string'
+      ? { adminReviewer: clampStr(p.adminReviewer, 120) }
+      : {}),
+    ...(typeof p.interviewReviewer === 'string'
+      ? { interviewReviewer: clampStr(p.interviewReviewer, 120) }
+      : {}),
+    ...(typeof p.gelarKaryaJudul === 'string'
+      ? { gelarKaryaJudul: clampStr(p.gelarKaryaJudul, 200) }
+      : {}),
+    ...(typeof p.nomorSk === 'string' ? { nomorSk: clampStr(p.nomorSk, 80) } : {}),
+    ...(typeof p.nomorSertifikat === 'string'
+      ? { nomorSertifikat: clampStr(p.nomorSertifikat, 80) }
+      : {}),
+    ...(typeof p.nomorIdPelantikan === 'string'
+      ? { nomorIdPelantikan: clampStr(p.nomorIdPelantikan, 64) }
+      : {}),
+    ...(typeof p.tanggalPelantikan === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.tanggalPelantikan)
+      ? { tanggalPelantikan: p.tanggalPelantikan }
+      : {}),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export async function pushParticipationStatusToFirestore(
+  p: GarudaParticipation
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const ref = doc(db, 'garudaParticipation', p.id);
+  const patchPayload = buildParticipationStatusPatch(p);
+  try {
+    await updateDoc(ref, patchPayload);
+  } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      const createPayload = {
+        ...buildParticipationDocPayload(p, uid),
+        createdAt: serverTimestamp(),
+      };
+      await setDoc(ref, createPayload);
+      return;
+    }
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const baseMsg = err instanceof Error ? err.message : String(err || '');
+    console.error(
+      `Firestore participation status patch failed [garudaParticipation/${p.id}]:`,
       err
     );
     const wrapped = new Error(

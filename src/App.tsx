@@ -75,13 +75,16 @@ import {
   fetchStaffInviteForCurrentUser,
   fetchUserProfileFromFirestore,
   getFirebaseUserRoleInfo,
+  getParticipantWriteDiagnostic,
   isBootstrappedAdminEmail,
   pushAppConfigToFirestore,
   pushAuditLogToFirestore,
   pushBatchToFirestore,
   pushDuplicateReportToFirestore,
   pushMasterToFirestore,
+  pushParticipantAssessmentToFirestore,
   pushParticipantToFirestore,
+  pushParticipationStatusToFirestore,
   pushParticipationToFirestore,
   registerParticipantOrderedInFirestore,
   resendFirebaseVerificationEmail,
@@ -1860,7 +1863,7 @@ export default function App() {
     }
 
     try {
-      await pushParticipantToFirestore(updated, false);
+      await pushParticipantAssessmentToFirestore(updated);
       lastRemoteDocsRef.current.participants.set(updated.id, JSON.stringify(updated));
     } catch (err) {
       // Restore previous snapshot references & revert optimistic state so failed primary saves are never faked
@@ -1901,7 +1904,8 @@ export default function App() {
         } else if (roleInfo && !roleInfo.isStaff && !roleInfo.isAdmin) {
           friendlyMsg = `Peran akun Anda di server tercatat sebagai "${roleInfo.role || 'tidak diketahui'}", sehingga belum memiliki izin menilai.`;
         } else {
-          friendlyMsg = `Aturan Cloud Firestore menolak penyimpanan meskipun akun Anda sudah disetujui (${roleInfo?.role || 'staf'}). Detail: ${rawMsg}`;
+          const schemaDiag = await getParticipantWriteDiagnostic(updated.id).catch(() => '');
+          friendlyMsg = `Aturan Cloud Firestore menolak penyimpanan meskipun akun Anda sudah disetujui (${roleInfo?.role || 'staf'}). Detail: ${rawMsg}${schemaDiag ? ` | ${schemaDiag}` : ''}`;
         }
       } else if (/unavailable|network|offline/i.test(rawMsg)) {
         friendlyMsg =
@@ -1924,7 +1928,7 @@ export default function App() {
     if (updatedParticipations.length > 0) {
       try {
         await Promise.all(
-          updatedParticipations.map((gp) => pushParticipationToFirestore(gp, false))
+          updatedParticipations.map((gp) => pushParticipationStatusToFirestore(gp))
         );
         for (const gp of updatedParticipations) {
           lastRemoteDocsRef.current.garudaParticipations.set(gp.id, JSON.stringify(gp));
