@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   BookOpen,
   CalendarDays,
+  ChevronDown,
   Clock,
   Database,
   GitBranch,
@@ -165,18 +166,27 @@ const DEFAULT_LOCK: RegistrationLockState = {
   dataFinalized: false,
 };
 
+type NavGroupId = 'seleksi' | 'data' | 'panduan' | 'sistem';
+
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'beranda', label: 'Beranda', icon: LayoutDashboard },
-  { id: 'skenario', label: 'Sekenario', icon: GitBranch },
+  { id: 'skenario', label: 'Skenario', icon: GitBranch },
   { id: 'akun', label: 'Kelola Akun', icon: ShieldCheck },
-  { id: 'batch', label: 'Database Batch', icon: Layers },
+  { id: 'batch', label: 'Batch Seleksi', icon: Layers },
   { id: 'jadwal', label: 'Tahapan', icon: CalendarDays },
   { id: 'sop', label: 'SOP', icon: BookOpen },
   { id: 'peserta', label: 'Data Peserta', icon: Users },
   { id: 'database', label: 'Database Induk', icon: Database },
-  { id: 'rekap', label: 'Rekap & Wawancara', icon: MapPin },
+  { id: 'rekap', label: 'Rekap & Nilai', icon: MapPin },
   { id: 'dokumen', label: 'Pusat Cetak', icon: Printer },
-  { id: 'pengaturan', label: 'Pengaturan Aplikasi', icon: Settings },
+  { id: 'pengaturan', label: 'Pengaturan', icon: Settings },
+];
+
+const NAV_GROUPS: Array<{ id: NavGroupId; label: string; itemIds: NavTab[] }> = [
+  { id: 'seleksi', label: 'Seleksi & Peserta', itemIds: ['peserta', 'rekap', 'dokumen'] },
+  { id: 'data', label: 'Data & Arsip', itemIds: ['batch', 'database'] },
+  { id: 'panduan', label: 'Panduan', itemIds: ['jadwal', 'sop', 'skenario'] },
+  { id: 'sistem', label: 'Sistem', itemIds: ['akun', 'pengaturan'] },
 ];
 
 export default function App() {
@@ -201,8 +211,22 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('beranda');
   const [activeKwarran, setActiveKwarran] = useState<string>('Sukosewu');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [openNavGroups, setOpenNavGroups] = useState<Record<NavGroupId, boolean>>({
+    seleksi: true,
+    data: true,
+    panduan: false,
+    sistem: true,
+  });
   const [verifyModalOpen, setVerifyModalOpen] = useState(false);
   const [verifyInitialCode, setVerifyInitialCode] = useState('');
+
+  useEffect(() => {
+    const parentGroup = NAV_GROUPS.find((g) => g.itemIds.includes(activeTab));
+    if (!parentGroup) return;
+    setOpenNavGroups((prev) =>
+      prev[parentGroup.id] ? prev : { ...prev, [parentGroup.id]: true }
+    );
+  }, [activeTab]);
 
   // Auto-open certificate verification modal if opened from a scanned QR URL (?verify=...)
   useEffect(() => {
@@ -3579,9 +3603,33 @@ export default function App() {
     }
   };
 
+  const berandaItem = visibleNav.find((item) => item.id === 'beranda');
+  const visibleNavGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.itemIds
+      .map((id) => visibleNav.find((item) => item.id === id))
+      .filter((item): item is (typeof NAV_ITEMS)[number] => Boolean(item)),
+  })).filter((group) => group.items.length > 0);
+
+  const toggleNavGroup = (groupId: NavGroupId) => {
+    setOpenNavGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  };
+
+  const getNavItemBadge = (id: NavTab) => {
+    if (id === 'akun' && pendingGudepCount > 0) return pendingGudepCount;
+    if (
+      id === 'database' &&
+      (role === 'super_admin' || role === 'admin_kwarcab') &&
+      pendingDuplicateCount > 0
+    ) {
+      return pendingDuplicateCount;
+    }
+    return 0;
+  };
+
   const sidebarContent = (
     <div className="h-full flex flex-col bg-[#231A16] text-stone-100">
-      <div className="px-5 py-5 border-b border-white/10 flex items-center gap-3">
+      <div className="px-4 py-4 border-b border-white/10 flex items-center gap-3">
         <img
           src={appSettings.logoUrl}
           alt={`Logo ${appSettings.appName}`}
@@ -3589,53 +3637,122 @@ export default function App() {
           className="w-9 h-9 rounded-xl object-cover border border-amber-300/45 bg-[#FAF6EB] shrink-0"
         />
         <div className="min-w-0 pr-6 lg:pr-0">
-          <div className="text-base font-bold tracking-tight font-display text-white truncate">
+          <div className="text-[15px] font-bold tracking-tight font-display text-white truncate">
             {appSettings.appName}
           </div>
-          <div className="text-[11px] text-stone-300 mt-0.5 leading-snug truncate">
+          <div className="text-[11px] text-stone-300/90 mt-0.5 leading-snug truncate">
             {appSettings.organizationShortName}
           </div>
         </div>
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Menu utama">
-        {visibleNav.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          const showPendingCount = item.id === 'akun' && pendingGudepCount > 0;
-          const showDupCount =
-            item.id === 'database' &&
-            (role === 'super_admin' || role === 'admin_kwarcab') &&
-            pendingDuplicateCount > 0;
+      <div className="px-3 py-3 border-b border-white/10">
+        <div className="px-3 py-2 rounded-xl bg-[#3B2E28]/85 border border-amber-300/20 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-amber-200/85">
+              Batch Aktif
+            </div>
+            <div className="text-sm font-bold font-mono tracking-tight text-white tabular-nums truncate mt-0.5">
+              {activeBatch ? activeBatch.batchCode : 'Belum Aktif'}
+            </div>
+          </div>
+          <Layers className="w-4 h-4 text-amber-300/85 shrink-0" />
+        </div>
+      </div>
+
+      <nav className="flex-1 px-3 py-3 space-y-2 overflow-y-auto" aria-label="Menu utama">
+        {berandaItem && (() => {
+          const Icon = berandaItem.icon;
+          const active = activeTab === berandaItem.id;
           return (
             <button
-              key={item.id}
-              onClick={() => handleNavigate(item.id)}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              type="button"
+              onClick={() => handleNavigate(berandaItem.id)}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 active
                   ? 'bg-[#3B2E28] text-amber-200 shadow-xs'
-                  : 'text-stone-300 hover:bg-white/6 hover:text-white'
+                  : 'text-stone-200 hover:bg-white/6 hover:text-white'
               }`}
             >
-              <span className="flex items-center gap-3 min-w-0">
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {showPendingCount && (
-                <span className="text-xs font-mono tabular-nums text-amber-300 font-semibold">
-                  {pendingGudepCount}
-                </span>
-              )}
-              {showDupCount && (
-                <span className="text-xs font-mono tabular-nums text-amber-300 font-semibold">
-                  {pendingDuplicateCount}
-                </span>
-              )}
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate">{berandaItem.label}</span>
             </button>
           );
-        })}
+        })()}
 
-        <div className="pt-2 mt-2 border-t border-white/10">
+        <div className="space-y-1.5 pt-0.5">
+          {visibleNavGroups.map((group) => {
+            const isOpen = openNavGroups[group.id];
+            const groupBadgeCount = group.items.reduce(
+              (sum, item) => sum + getNavItemBadge(item.id),
+              0
+            );
+            const hasActiveChild = group.items.some((item) => item.id === activeTab);
+
+            return (
+              <div key={group.id} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleNavGroup(group.id)}
+                  aria-expanded={isOpen}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[10px] font-semibold uppercase tracking-[0.11em] transition-colors cursor-pointer ${
+                    hasActiveChild && !isOpen
+                      ? 'text-amber-200 bg-white/6'
+                      : 'text-stone-400 hover:text-stone-200 hover:bg-white/5'
+                  }`}
+                >
+                  <span className="truncate">{group.label}</span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    {!isOpen && groupBadgeCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-300/20 text-amber-200 font-mono text-[10px] leading-none tabular-nums">
+                        {groupBadgeCount}
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                        isOpen ? 'rotate-0' : '-rotate-90'
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                {isOpen && (
+                  <div className="ml-3 pl-2.5 border-l border-white/10 space-y-0.5 py-0.5">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTab === item.id;
+                      const badgeCount = getNavItemBadge(item.id);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleNavigate(item.id)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'bg-[#3B2E28] text-amber-200 shadow-xs'
+                              : 'text-stone-300 hover:bg-white/6 hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {badgeCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-300/20 text-amber-200 font-mono text-[10px] leading-none font-semibold tabular-nums">
+                              {badgeCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="pt-2.5 mt-2 border-t border-white/10">
           <button
             type="button"
             onClick={() => {
@@ -3643,18 +3760,18 @@ export default function App() {
               setVerifyInitialCode('');
               setVerifyModalOpen(true);
             }}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-amber-200 hover:bg-white/8 hover:text-amber-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-amber-200 bg-amber-300/8 hover:bg-amber-300/14 hover:text-amber-100 border border-amber-300/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <QrCode className="w-4 h-4 shrink-0" />
-            <span className="truncate">Verifikasi Keaslian</span>
+            <span className="truncate">Verifikasi QR</span>
           </button>
         </div>
       </nav>
 
       {/* Account Footer */}
-      <div className="p-4 border-t border-white/10 space-y-2.5 bg-[#1B1310]">
-        <div className="space-y-0.5">
-          <div className="text-[11px] text-stone-400">Akun Aktif</div>
+      <div className="p-3.5 border-t border-white/10 space-y-2 bg-[#1B1310]">
+        <div className="px-0.5 space-y-0.5">
+          <div className="text-[10px] uppercase tracking-[0.08em] text-stone-400">Akun Aktif</div>
           <div className="text-xs font-semibold text-white truncate">
             {currentUser.namaPangkalan || currentUser.nama}
           </div>
@@ -3676,30 +3793,30 @@ export default function App() {
 
         <button
           onClick={handleLogout}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium text-white bg-white/10 hover:bg-white/15 transition-colors cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-white bg-white/10 hover:bg-white/15 transition-colors cursor-pointer"
         >
           <LogOut className="w-3.5 h-3.5" />
           Keluar
         </button>
 
         {role === 'super_admin' && (
-          <>
+          <div className="grid grid-cols-1 gap-1.5 pt-0.5">
             <button
               onClick={() => setClearSampleModalOpen(true)}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] text-red-200 hover:text-white border border-red-400/30 hover:bg-red-950/60 transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] text-red-200 hover:text-white border border-red-400/25 hover:bg-red-950/60 transition-colors cursor-pointer"
             >
-              <Trash2 className="w-3 h-3" />
-              Kosongkan Data Contoh
+              <Trash2 className="w-3 h-3 shrink-0" />
+              Hapus Data Contoh
             </button>
 
             <button
               onClick={handleResetDemoData}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] text-stone-400 hover:text-white border border-white/10 hover:bg-white/5 transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] text-stone-400 hover:text-white border border-white/10 hover:bg-white/5 transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3" />
-              Reset Data Simulasi
+              <RotateCcw className="w-3 h-3 shrink-0" />
+              Reset Simulasi
             </button>
-          </>
+          </div>
         )}
       </div>
     </div>
