@@ -13,6 +13,7 @@ import {
 import {
   doc,
   deleteDoc,
+  deleteField,
   getDoc,
   getDocFromServer,
   getFirestore,
@@ -32,6 +33,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AppSettings,
   AuditLogEntry,
+  CustomInterviewTemplatesMap,
   DuplicateReport,
   GarudaMaster,
   GarudaParticipation,
@@ -606,22 +608,38 @@ export async function updateUserProfileInFirestore(
     >
   >
 ): Promise<void> {
-  if (!auth.currentUser) return;
+  if (!auth.currentUser) {
+    throw new Error('Akun Google/Firebase belum terhubung.');
+  }
+  const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (updates.role !== undefined) clean.role = updates.role;
+  if (updates.status !== undefined) clean.status = updates.status;
+  if (updates.approvedBy !== undefined) clean.approvedBy = clampStr(updates.approvedBy, 120);
+  if (updates.approvedAt !== undefined) clean.approvedAt = clampStr(updates.approvedAt, 32);
+  if (updates.rejectionNote !== undefined) clean.rejectionNote = clampStr(updates.rejectionNote, 300);
+  if (updates.golonganPenilai !== undefined) clean.golonganPenilai = updates.golonganPenilai;
+  if (updates.nama !== undefined) clean.nama = clampStr(updates.nama, 120);
+  if (updates.kwarran !== undefined) clean.kwarran = clampStr(updates.kwarran, 64);
+  if (updates.gudepNomor !== undefined) clean.gudepNomor = clampStr(updates.gudepNomor, 40);
+  if (updates.namaPangkalan !== undefined) clean.namaPangkalan = clampStr(updates.namaPangkalan, 120);
   try {
-    const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (updates.role !== undefined) clean.role = updates.role;
-    if (updates.status !== undefined) clean.status = updates.status;
-    if (updates.approvedBy !== undefined) clean.approvedBy = clampStr(updates.approvedBy, 120);
-    if (updates.approvedAt !== undefined) clean.approvedAt = clampStr(updates.approvedAt, 32);
-    if (updates.rejectionNote !== undefined) clean.rejectionNote = clampStr(updates.rejectionNote, 300);
-    if (updates.golonganPenilai !== undefined) clean.golonganPenilai = updates.golonganPenilai;
-    if (updates.nama !== undefined) clean.nama = clampStr(updates.nama, 120);
-    if (updates.kwarran !== undefined) clean.kwarran = clampStr(updates.kwarran, 64);
-    if (updates.gudepNomor !== undefined) clean.gudepNomor = clampStr(updates.gudepNomor, 40);
-    if (updates.namaPangkalan !== undefined) clean.namaPangkalan = clampStr(updates.namaPangkalan, 120);
     await updateDoc(doc(db, 'users', accountId), clean);
   } catch (err) {
-    console.warn('Firestore user profile update skipped:', err);
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error(`Firestore user profile update failed [users/${accountId}]:`, err);
+    const wrapped = new Error(
+      code === 'not-found'
+        ? 'Akun ini belum pernah masuk menggunakan Akun Google, sehingga profilnya belum ada di Cloud Firestore.'
+        : code === 'permission-denied'
+          ? 'Izin ditolak saat memperbarui profil akun. Pastikan Anda masuk dengan akun Admin/Super Admin yang terverifikasi.'
+          : `Gagal memperbarui profil akun${code ? ` (${code})` : ''}: ${detail}`
+    );
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
   }
 }
 
@@ -1014,7 +1032,7 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
-function buildParticipantDocPayload(p: Participant, ownerUid?: string) {
+function buildParticipantDocPayload(p: Participant, ownerUid?: string, isUpdate = false) {
   return {
     id: clampStr(p.id, 128),
     ...(p.masterId ? { masterId: clampStr(p.masterId, 128) } : {}),
@@ -1040,7 +1058,9 @@ function buildParticipantDocPayload(p: Participant, ownerUid?: string) {
       : {}),
     ...(p.assignedAdminAssessorId
       ? { assignedAdminAssessorId: clampStr(p.assignedAdminAssessorId, 128) }
-      : {}),
+      : isUpdate
+        ? { assignedAdminAssessorId: deleteField() }
+        : {}),
     status: p.status,
     adminEvaluations: stripUndefinedDeep(p.adminEvaluations || {}),
     ...(p.adminReviewer ? { adminReviewer: clampStr(p.adminReviewer, 120) } : {}),
@@ -1077,7 +1097,7 @@ export async function pushParticipantToFirestore(
   if (!uid) return;
   const ref = doc(db, 'participants', p.id);
   const createPayload = {
-    ...buildParticipantDocPayload(p, uid),
+    ...buildParticipantDocPayload(p, uid, false),
     createdAt: serverTimestamp(),
   };
   try {
@@ -1085,7 +1105,7 @@ export async function pushParticipantToFirestore(
       await setDoc(ref, createPayload);
       return;
     }
-    const updatePayload = buildParticipantDocPayload(p);
+    const updatePayload = buildParticipantDocPayload(p, undefined, true);
     await updateDoc(ref, updatePayload);
   } catch (err) {
     if (!isNewDoc && isNotFoundFirestoreError(err)) {
@@ -1150,9 +1170,9 @@ function buildParticipantAssessmentPatch(p: Participant) {
     (p.tanggalPelantikan === '' || /^\d{4}-\d{2}-\d{2}$/.test(p.tanggalPelantikan))
       ? { tanggalPelantikan: p.tanggalPelantikan }
       : {}),
-    ...(typeof p.assignedAdminAssessorId === 'string'
+    ...(typeof p.assignedAdminAssessorId === 'string' && p.assignedAdminAssessorId.trim()
       ? { assignedAdminAssessorId: clampStr(p.assignedAdminAssessorId, 128) }
-      : {}),
+      : { assignedAdminAssessorId: deleteField() }),
     updatedAt: serverTimestamp(),
   };
 }
@@ -1409,7 +1429,7 @@ export async function deleteParticipantFromFirestore(participantId: string): Pro
 }
 
 export async function pushAppConfigToFirestore(
-  configId: 'stages' | 'registrationLock' | 'appSettings',
+  configId: 'stages' | 'registrationLock' | 'appSettings' | 'interviewTemplates',
   payload: Record<string, unknown>
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
@@ -1932,9 +1952,22 @@ export interface RealtimeFirestoreCallbacks {
     hasPendingWrites: boolean,
     fromCache: boolean
   ) => void;
-  onStagesSnapshot?: (stages: ScheduleStage[], fromCache: boolean) => void;
-  onRegistrationLockSnapshot?: (lock: RegistrationLockState, fromCache: boolean) => void;
+  onStagesSnapshot?: (
+    stages: ScheduleStage[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
+  onRegistrationLockSnapshot?: (
+    lock: RegistrationLockState,
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
   onAppSettingsSnapshot?: (settings: Partial<AppSettings>, fromCache: boolean) => void;
+  onInterviewTemplatesSnapshot?: (
+    templates: CustomInterviewTemplatesMap,
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
   onGudepValidationsSnapshot?: (
     validations: GudepBaValidasiRecord[],
     hasPendingWrites: boolean,
@@ -2352,7 +2385,11 @@ export function subscribeToRealtimeFirestore(
               if (!snap.exists()) return;
               const items = snap.data().payload?.items;
               if (Array.isArray(items) && items.length > 0) {
-                callbacks.onStagesSnapshot?.(items as ScheduleStage[], snap.metadata.fromCache);
+                callbacks.onStagesSnapshot?.(
+                  items as ScheduleStage[],
+                  snap.metadata.hasPendingWrites,
+                  snap.metadata.fromCache
+                );
               }
             },
             (err) => callbacks.onError?.(err)
@@ -2367,7 +2404,11 @@ export function subscribeToRealtimeFirestore(
               if (!snap.exists()) return;
               const payload = snap.data().payload as RegistrationLockState | undefined;
               if (payload && typeof payload.registrationClosed === 'boolean') {
-                callbacks.onRegistrationLockSnapshot?.(payload, snap.metadata.fromCache);
+                callbacks.onRegistrationLockSnapshot?.(
+                  payload,
+                  snap.metadata.hasPendingWrites,
+                  snap.metadata.fromCache
+                );
               }
             },
             (err) => callbacks.onError?.(err)
@@ -2383,6 +2424,32 @@ export function subscribeToRealtimeFirestore(
               const payload = snap.data().payload as Partial<AppSettings> | undefined;
               if (payload && typeof payload === 'object') {
                 callbacks.onAppSettingsSnapshot?.(payload, snap.metadata.fromCache);
+              }
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      }
+      if (callbacks.onInterviewTemplatesSnapshot) {
+        unsubscribers.push(
+          onSnapshot(
+            doc(db, 'appConfig', 'interviewTemplates'),
+            (snap) => {
+              if (!snap.exists()) {
+                callbacks.onInterviewTemplatesSnapshot?.(
+                  {},
+                  snap.metadata.hasPendingWrites,
+                  snap.metadata.fromCache
+                );
+                return;
+              }
+              const payload = snap.data().payload as CustomInterviewTemplatesMap | undefined;
+              if (payload && typeof payload === 'object') {
+                callbacks.onInterviewTemplatesSnapshot?.(
+                  payload,
+                  snap.metadata.hasPendingWrites,
+                  snap.metadata.fromCache
+                );
               }
             },
             (err) => callbacks.onError?.(err)

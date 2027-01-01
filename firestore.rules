@@ -640,7 +640,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'kind', 'payload', 'updatedByUid', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'kind', 'payload', 'updatedByUid', 'updatedAt']) &&
         isValidId(data.id) &&
-        data.kind in ['stages', 'registrationLock', 'appSettings'] &&
+        data.kind in ['stages', 'registrationLock', 'appSettings', 'interviewTemplates'] &&
         data.payload is map &&
         isValidId(data.updatedByUid) &&
         data.updatedAt is timestamp;

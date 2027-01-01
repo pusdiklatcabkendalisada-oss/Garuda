@@ -333,7 +333,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["stages", "registrationLock", "appSettings"] },
+        "kind": { "type": "string", "enum": ["stages", "registrationLock", "appSettings", "interviewTemplates"] },
         "payload": { "type": "object" },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }

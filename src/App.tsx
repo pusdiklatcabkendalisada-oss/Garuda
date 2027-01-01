@@ -399,6 +399,15 @@ export default function App() {
     participants: new Map(),
     garudaParticipations: new Map(),
   });
+  const lastRemoteConfigJsonRef = useRef<{
+    stages: string;
+    registrationLock: string;
+    interviewTemplates: string;
+  }>({
+    stages: '',
+    registrationLock: '',
+    interviewTemplates: '',
+  });
   const garudaParticipationsRef = useRef<GarudaParticipation[]>(garudaParticipations);
   garudaParticipationsRef.current = garudaParticipations;
   const participantsRef = useRef<Participant[]>(participants);
@@ -719,21 +728,33 @@ export default function App() {
           if (hasPendingWrites || fromCache) return;
           setStaffInvites(remote);
         },
-        onStagesSnapshot: (remote, fromCache) => {
-          if (fromCache) return;
+        onStagesSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const nextJson = JSON.stringify(remote);
+          lastRemoteConfigJsonRef.current.stages = nextJson;
           setStages((prev) => {
-            if (JSON.stringify(prev) === JSON.stringify(remote)) return prev;
-            skipFirestorePushRef.current.add('stages');
+            if (JSON.stringify(prev) === nextJson) return prev;
             notifyRemoteUpdate('Jadwal tahapan disinkronkan dari Cloud Firestore.');
             return remote;
           });
         },
-        onRegistrationLockSnapshot: (remote, fromCache) => {
-          if (fromCache) return;
+        onRegistrationLockSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const nextJson = JSON.stringify(remote);
+          lastRemoteConfigJsonRef.current.registrationLock = nextJson;
           setRegistrationLock((prev) => {
-            if (JSON.stringify(prev) === JSON.stringify(remote)) return prev;
-            skipFirestorePushRef.current.add('registrationLock');
+            if (JSON.stringify(prev) === nextJson) return prev;
             notifyRemoteUpdate('Status pendaftaran & masa validasi disinkronkan dari Cloud Firestore.');
+            return remote;
+          });
+        },
+        onInterviewTemplatesSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          const nextJson = JSON.stringify(remote);
+          lastRemoteConfigJsonRef.current.interviewTemplates = nextJson;
+          setInterviewTemplates((prev) => {
+            if (JSON.stringify(prev) === nextJson) return prev;
+            notifyRemoteUpdate('Template form wawancara Excel disinkronkan dari Cloud Firestore.');
             return remote;
           });
         },
@@ -754,18 +775,16 @@ export default function App() {
           const nextSorted = [...remote].sort(
             (a, b) => b.tahun - a.tahun || a.batchNumber - b.batchNumber
           );
+          const nextJson = JSON.stringify(nextSorted);
           prevDocsForFirestoreRef.current.batches = new Map(
             nextSorted.map((b) => [b.id, JSON.stringify(b)])
           );
+          const nextActiveId = nextSorted.find((b) => b.status === 'aktif')?.id ?? null;
+          if (nextActiveId !== activeBatchIdRef.current) {
+            setSelectedParticipant(null);
+          }
           setBatches((prev) => {
-            const prevJson = JSON.stringify(prev);
-            const nextJson = JSON.stringify(nextSorted);
-            if (nextJson === prevJson) return prev;
-            skipFirestorePushRef.current.add('batches');
-            const nextActiveId = nextSorted.find((b) => b.status === 'aktif')?.id ?? null;
-            if (nextActiveId !== activeBatchIdRef.current) {
-              setSelectedParticipant(null);
-            }
+            if (JSON.stringify(prev) === nextJson) return prev;
             notifyRemoteUpdate(
               nextSorted.length < prev.length
                 ? 'Penghapusan database batch disinkronkan secara realtime.'
@@ -782,17 +801,15 @@ export default function App() {
           if (remote.length > 0) hasRemoteNonEmptyRef.current.garudaMasters = true;
 
           const pendingMasterIds = pendingCreateIdsRef.current.masters;
+          const remoteMasterMap = new Map(remote.map((m) => [m.id, JSON.stringify(m)]));
+          prevDocsForFirestoreRef.current.garudaMasters = remoteMasterMap;
           setGarudaMasters((prev) => {
             const remoteIds = new Set(remote.map((m) => m.id));
             const inFlight = prev.filter((m) => pendingMasterIds.has(m.id) && !remoteIds.has(m.id));
             const merged = inFlight.length > 0 ? [...inFlight, ...remote] : remote;
-            prevDocsForFirestoreRef.current.garudaMasters = new Map(
-              merged.map((m) => [m.id, JSON.stringify(m)])
-            );
             const prevJson = JSON.stringify(prev);
             const nextJson = JSON.stringify(merged);
             if (nextJson === prevJson) return prev;
-            skipFirestorePushRef.current.add('garudaMasters');
             notifyRemoteUpdate(
               merged.length < prev.length
                 ? 'Penghapusan data Database Induk disinkronkan secara realtime.'
@@ -875,30 +892,29 @@ export default function App() {
           prevDocsForFirestoreRef.current.duplicateReports = new Map(
             remote.map((r) => [r.id, JSON.stringify(r)])
           );
+          const nextDupJson = JSON.stringify(remote);
           setDuplicateReports((prev) => {
-            const prevJson = JSON.stringify(prev);
-            const nextJson = JSON.stringify(remote);
-            if (nextJson === prevJson) return prev;
-            skipFirestorePushRef.current.add('duplicateReports');
+            if (JSON.stringify(prev) === nextDupJson) return prev;
             return remote;
           });
         },
         onAuditLogsSnapshot: (remote, hasPendingWrites, fromCache) => {
           if (hasPendingWrites || fromCache) return;
           if (remote.length === 0) return;
+          for (const item of remote) {
+            prevDocsForFirestoreRef.current.auditLogs.add(item.id);
+          }
           setAuditLogs((prev) => {
             const prevJson = JSON.stringify(prev);
             const map = new Map<string, AuditLogEntry>();
             for (const item of prev) map.set(item.id, item);
             for (const item of remote) {
               map.set(item.id, item);
-              prevDocsForFirestoreRef.current.auditLogs.add(item.id);
             }
             const merged = Array.from(map.values())
               .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
               .slice(0, 300);
             if (JSON.stringify(merged) === prevJson) return prev;
-            skipFirestorePushRef.current.add('auditLogs');
             return merged;
           });
         },
@@ -966,6 +982,23 @@ export default function App() {
 
   useEffect(() => {
     persistAndBroadcast(STORAGE_KEY_INTERVIEW_TEMPLATES, 'interviewTemplates', interviewTemplates);
+    if (!isMountedRef.current) return;
+    if (skipFirestorePushRef.current.delete('interviewTemplates')) return;
+    const nextJson = JSON.stringify(interviewTemplates);
+    if (nextJson === lastRemoteConfigJsonRef.current.interviewTemplates) return;
+    if (!auth.currentUser) return;
+    if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
+    lastRemoteConfigJsonRef.current.interviewTemplates = nextJson;
+    void pushAppConfigToFirestore(
+      'interviewTemplates',
+      interviewTemplates as unknown as Record<string, unknown>
+    ).catch((err) => {
+      setToast(
+        `Gagal menyinkronkan template Excel wawancara: ${
+          err instanceof Error ? err.message : 'izin ditolak'
+        }`
+      );
+    });
   }, [interviewTemplates]);
 
   useEffect(() => {
@@ -1021,9 +1054,13 @@ export default function App() {
     persistAndBroadcast(STORAGE_KEY_STAGES, 'stages', stages);
     if (!isMountedRef.current) return;
     if (skipFirestorePushRef.current.delete('stages')) return;
+    const nextJson = JSON.stringify(stages);
+    if (nextJson === lastRemoteConfigJsonRef.current.stages) return;
     if (!auth.currentUser) return;
     if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
+    lastRemoteConfigJsonRef.current.stages = nextJson;
     void pushAppConfigToFirestore('stages', { items: stages }).catch((err) => {
+      lastRemoteConfigJsonRef.current.stages = '';
       setToast(
         `Gagal menyinkronkan jadwal tahapan: ${err instanceof Error ? err.message : 'izin ditolak'}`
       );
@@ -1034,12 +1071,16 @@ export default function App() {
     persistAndBroadcast(STORAGE_KEY_LOCK, 'registrationLock', registrationLock);
     if (!isMountedRef.current) return;
     if (skipFirestorePushRef.current.delete('registrationLock')) return;
+    const nextJson = JSON.stringify(registrationLock);
+    if (nextJson === lastRemoteConfigJsonRef.current.registrationLock) return;
     if (!auth.currentUser) return;
     if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
+    lastRemoteConfigJsonRef.current.registrationLock = nextJson;
     void pushAppConfigToFirestore(
       'registrationLock',
       registrationLock as unknown as Record<string, unknown>
     ).catch((err) => {
+      lastRemoteConfigJsonRef.current.registrationLock = '';
       setToast(
         `Gagal menyinkronkan status pendaftaran: ${
           err instanceof Error ? err.message : 'izin ditolak'
@@ -1456,6 +1497,7 @@ export default function App() {
   function handleUpdateAccountRole(accountId: string, nextRole: UserRole) {
     const approvedBy = currentUser?.nama || 'Super Admin Kwarcab';
     const approvedAt = new Date().toISOString().slice(0, 10);
+    const target = accounts.find((a) => a.id === accountId);
     setAccounts((prev) =>
       prev.map((a) =>
         a.id === accountId
@@ -1470,18 +1512,33 @@ export default function App() {
           : a
       )
     );
-    if (auth.currentUser) {
-      void updateUserProfileInFirestore(accountId, {
-        role: nextRole,
-        status: 'disetujui',
-        approvedBy,
-        approvedAt,
-      });
+    if (!auth.currentUser) {
+      setToast(
+        `Peringatan: Peran ${target?.nama || 'pengguna'} hanya berubah lokal karena akun Google belum terhubung.`
+      );
+      return;
     }
-    const target = accounts.find((a) => a.id === accountId);
-    setToast(
-      `Peran ${target?.nama || 'pengguna'} diperbarui ke ${ROLE_MAP[nextRole].name} dan langsung disinkronkan.`
-    );
+    void updateUserProfileInFirestore(accountId, {
+      role: nextRole,
+      status: 'disetujui',
+      approvedBy,
+      approvedAt,
+    })
+      .then(() => {
+        setToast(
+          `Peran ${target?.nama || 'pengguna'} diperbarui ke ${ROLE_MAP[nextRole].name} dan tersinkron realtime.`
+        );
+      })
+      .catch((err) => {
+        if (target) {
+          setAccounts((prev) => prev.map((a) => (a.id === accountId ? target : a)));
+        }
+        setToast(
+          `Gagal menyinkronkan peran ${target?.nama || 'pengguna'}: ${
+            err instanceof Error ? err.message : 'izin ditolak'
+          }`
+        );
+      });
   }
 
   function handleUpdateAccountStatus(
@@ -1491,6 +1548,7 @@ export default function App() {
   ) {
     const approvedBy = currentUser?.nama || 'Admin Kwarcab';
     const approvedAt = new Date().toISOString().slice(0, 10);
+    const target = accounts.find((a) => a.id === accountId);
     setAccounts((prev) =>
       prev.map((a) =>
         a.id === accountId
@@ -1504,20 +1562,35 @@ export default function App() {
           : a
       )
     );
-    if (auth.currentUser) {
-      void updateUserProfileInFirestore(accountId, {
-        status,
-        approvedBy,
-        approvedAt,
-        ...(status === 'ditolak' && rejectionNote ? { rejectionNote } : {}),
-      });
+    if (!auth.currentUser) {
+      setToast(
+        `Peringatan: Status akun ${target?.namaPangkalan || target?.nama || ''} hanya berubah lokal karena akun Google belum terhubung.`
+      );
+      return;
     }
-    const target = accounts.find((a) => a.id === accountId);
-    setToast(
-      status === 'disetujui'
-        ? `Akun Gudep ${target?.namaPangkalan || ''} disetujui dan kini dapat mendaftarkan peserta.`
-        : `Akun Gudep ${target?.namaPangkalan || ''} ditolak / dinonaktifkan.`
-    );
+    void updateUserProfileInFirestore(accountId, {
+      status,
+      approvedBy,
+      approvedAt,
+      ...(status === 'ditolak' && rejectionNote ? { rejectionNote } : {}),
+    })
+      .then(() => {
+        setToast(
+          status === 'disetujui'
+            ? `Akun Gudep ${target?.namaPangkalan || ''} disetujui & tersinkron realtime.`
+            : `Akun Gudep ${target?.namaPangkalan || ''} ditolak / dinonaktifkan & tersinkron realtime.`
+        );
+      })
+      .catch((err) => {
+        if (target) {
+          setAccounts((prev) => prev.map((a) => (a.id === accountId ? target : a)));
+        }
+        setToast(
+          `Gagal menyinkronkan status akun ${target?.namaPangkalan || ''}: ${
+            err instanceof Error ? err.message : 'izin ditolak'
+          }`
+        );
+      });
   }
 
   function handleUpdateTrainerGolongan(accountId: string, golongan: Golongan) {
@@ -1525,9 +1598,6 @@ export default function App() {
     setAccounts((prev) =>
       prev.map((a) => (a.id === accountId ? { ...a, golonganPenilai: golongan } : a))
     );
-    if (auth.currentUser) {
-      void updateUserProfileInFirestore(accountId, { golonganPenilai: golongan });
-    }
     // Lepaskan penugasan peserta lama yang golongannya berbeda agar 1 pelatih tetap 1 golongan
     setParticipants((prev) =>
       prev.map((p) =>
@@ -1541,9 +1611,28 @@ export default function App() {
         ? { ...prev, assignedAdminAssessorId: undefined }
         : prev
     );
-    setToast(
-      `Golongan penilaian ${target?.nama || 'Pelatih Pusdik'} ditetapkan ke ${golongan}. Penugasan lintas golongan otomatis dilepas.`
-    );
+    if (!auth.currentUser) {
+      setToast(
+        `Peringatan: Golongan ${target?.nama || 'Pelatih Pusdik'} hanya berubah lokal karena akun Google belum terhubung.`
+      );
+      return;
+    }
+    void updateUserProfileInFirestore(accountId, { golonganPenilai: golongan })
+      .then(() => {
+        setToast(
+          `Golongan penilaian ${target?.nama || 'Pelatih Pusdik'} ditetapkan ke ${golongan} & tersinkron realtime. Penugasan lintas golongan dilepas.`
+        );
+      })
+      .catch((err) => {
+        if (target) {
+          setAccounts((prev) => prev.map((a) => (a.id === accountId ? target : a)));
+        }
+        setToast(
+          `Gagal menyinkronkan golongan ${target?.nama || 'Pelatih Pusdik'}: ${
+            err instanceof Error ? err.message : 'izin ditolak'
+          }`
+        );
+      });
   }
 
   useEffect(() => {
@@ -1618,9 +1707,11 @@ export default function App() {
       )
     );
     setToast(
-      nextClosed
-        ? 'Pendaftaran peserta resmi ditutup. Selanjutnya atur Masa Validasi dan Finalisasi Data.'
-        : 'Pendaftaran peserta dibuka kembali. Status finalisasi data otomatis dibatalkan.'
+      !auth.currentUser
+        ? `Peringatan: Perubahan hanya tersimpan lokal karena akun Google belum terhubung. Pendaftaran ${nextClosed ? 'ditutup' : 'dibuka'} secara lokal.`
+        : nextClosed
+          ? 'Pendaftaran peserta resmi ditutup & disinkronkan realtime. Selanjutnya atur Masa Validasi dan Finalisasi Data.'
+          : 'Pendaftaran peserta dibuka kembali & disinkronkan realtime. Status finalisasi data otomatis dibatalkan.'
     );
   }
 
@@ -1644,9 +1735,11 @@ export default function App() {
       activeBatch?.tahun
     );
     setToast(
-      nextValidationClosed
-        ? 'Masa Validasi pasca-kelulusan resmi ditutup. Edit Data Peserta pada akun Gudep kini terkunci.'
-        : 'Masa Validasi dibuka kembali untuk akun Gudep yang belum mencetak BA Validasi.'
+      !auth.currentUser
+        ? `Peringatan: Perubahan hanya tersimpan lokal karena akun Google belum terhubung. Masa Validasi ${nextValidationClosed ? 'ditutup' : 'dibuka'} secara lokal.`
+        : nextValidationClosed
+          ? 'Masa Validasi pasca-kelulusan resmi ditutup & disinkronkan realtime.'
+          : 'Masa Validasi dibuka kembali & disinkronkan realtime untuk akun Gudep yang belum mencetak BA.'
     );
   }
 
@@ -1676,9 +1769,11 @@ export default function App() {
       );
     }
     setToast(
-      nextFinal
-        ? 'Daftar peserta pendaftaran dinyatakan final. Tombol Bagi Acak Penilai Admin aktif (edit biodata Gudep tetap dibuka hingga validasi ditutup).'
-        : 'Finalisasi daftar pendaftaran dibatalkan. Generate pembagian tugas dikunci kembali.'
+      !auth.currentUser
+        ? `Peringatan: Finalisasi hanya tersimpan lokal karena akun Google belum terhubung.`
+        : nextFinal
+          ? 'Daftar peserta pendaftaran dinyatakan final & disinkronkan realtime. Tombol Bagi Acak Penilai Admin aktif.'
+          : 'Finalisasi daftar pendaftaran dibatalkan & disinkronkan realtime.'
     );
   }
 
@@ -2560,7 +2655,11 @@ export default function App() {
       `Memperbarui template form nilai wawancara golongan ${template.golongan}: "${template.fileName}" (${template.detectedHeaders.length} kolom terdeteksi).`,
       2026
     );
-    setToast(`Template form wawancara ${template.golongan} berhasil diperbarui.`);
+    setToast(
+      !auth.currentUser
+        ? `Peringatan: Template form wawancara ${template.golongan} hanya tersimpan lokal karena akun Google belum terhubung.`
+        : `Template form wawancara ${template.golongan} berhasil diperbarui & disinkronkan realtime.`
+    );
   }
 
   function handleResetCustomTemplate(golongan: Golongan) {
@@ -2579,7 +2678,11 @@ export default function App() {
       `Mengembalikan template form nilai wawancara golongan ${golongan} ke format Standar SOP.`,
       2026
     );
-    setToast(`Template golongan ${golongan} dikembalikan ke format Standar SOP.`);
+    setToast(
+      !auth.currentUser
+        ? `Peringatan: Reset template ${golongan} hanya tersimpan lokal karena akun Google belum terhubung.`
+        : `Template golongan ${golongan} dikembalikan ke format Standar SOP & disinkronkan realtime.`
+    );
   }
 
   async function handleSaveAppSettings(next: AppSettings): Promise<void> {
@@ -2659,30 +2762,21 @@ export default function App() {
     field: 'assignedAdminAssessorId',
     assessorId: string | undefined
   ) {
-    const target = participants.find((p) => p.id === participantId);
     setParticipants((prev) =>
       prev.map((p) => (p.id === participantId ? { ...p, [field]: assessorId } : p))
     );
     setSelectedParticipant((prev) =>
       prev && prev.id === participantId ? { ...prev, [field]: assessorId } : prev
     );
-    if (target) {
-      setGarudaParticipations((prev) =>
-        prev.map((gp) =>
-          gp.isArchivedPeriod === false &&
-          (gp.sourceParticipantId === target.id || gp.noRegistrasi === target.noRegistrasi)
-            ? { ...gp, [field]: assessorId, updatedAt: new Date().toISOString() }
-            : gp
-        )
-      );
-    }
     const assessor = assessorId ? accounts.find((a) => a.id === assessorId) : null;
     const roleLabel =
       field === 'assignedAdminAssessorId' ? 'Penilai Administrasi' : 'Penilai Wawancara';
     setToast(
-      assessor
-        ? `${roleLabel} ditetapkan ke ${assessor.nama}.`
-        : `Penugasan ${roleLabel} dilepas.`
+      !auth.currentUser
+        ? `Peringatan: Penugasan hanya tersimpan lokal karena akun Google belum terhubung.`
+        : assessor
+          ? `${roleLabel} ditetapkan ke ${assessor.nama} & disinkronkan realtime.`
+          : `Penugasan ${roleLabel} dilepas & disinkronkan realtime.`
     );
   }
 
@@ -2697,18 +2791,6 @@ export default function App() {
     }
     const summary = distributeAdminAssessorsRandomly(participants, accounts, mode);
     setParticipants(summary.updatedParticipants);
-    const updatedMap = new Map(summary.updatedParticipants.map((p) => [p.noRegistrasi, p.assignedAdminAssessorId]));
-    setGarudaParticipations((prev) =>
-      prev.map((gp) =>
-        gp.isArchivedPeriod === false && updatedMap.has(gp.noRegistrasi)
-          ? {
-              ...gp,
-              assignedAdminAssessorId: updatedMap.get(gp.noRegistrasi),
-              updatedAt: new Date().toISOString(),
-            }
-          : gp
-      )
-    );
     if (selectedParticipant) {
       const updatedSel = summary.updatedParticipants.find(
         (p) => p.id === selectedParticipant.id
@@ -2723,7 +2805,9 @@ export default function App() {
       2026
     );
     setToast(
-      `Berhasil membagi ${summary.assignedCount} peserta secara acak & seimbang ke Pelatih Pusdik sesuai golongannya.`
+      !auth.currentUser
+        ? `Peringatan: Pembagian penilai hanya tersimpan lokal karena akun Google belum terhubung.`
+        : `Berhasil membagi ${summary.assignedCount} peserta secara acak & seimbang ke Pelatih Pusdik & disinkronkan realtime.`
     );
     return summary;
   }
@@ -3077,7 +3161,11 @@ export default function App() {
         });
       }
     }
-    setToast(`Jadwal Tahap ${stageNumber} diperbarui.`);
+    setToast(
+      !auth.currentUser
+        ? `Peringatan: Jadwal Tahap ${stageNumber} hanya tersimpan lokal karena akun Google belum terhubung.`
+        : `Jadwal Tahap ${stageNumber} diperbarui & disinkronkan realtime.`
+    );
   }
 
   function handlePrintDocument(p: Participant, docType: DocType) {
