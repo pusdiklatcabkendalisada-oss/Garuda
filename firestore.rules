@@ -31,8 +31,8 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'um.sukosewu@gmail.com' ||
-        request.auth.token.email == 'pusdiklatcabkendalisada@gmail.com'
+        request.auth.token.email.lower() == 'um.sukosewu@gmail.com' ||
+        request.auth.token.email.lower() == 'pusdiklatcabkendalisada@gmail.com'
       );
     }
 
@@ -144,6 +144,34 @@ service cloud.firestore {
         isOptString(data, 'inviteId', 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUserProfileUpdate(existingData, incomingData) {
+      let affected = incomingData.diff(existingData).affectedKeys();
+      return incomingData.updatedAt == request.time &&
+        affected.hasOnly([
+          'role',
+          'status',
+          'approvedBy',
+          'approvedAt',
+          'rejectionNote',
+          'golonganPenilai',
+          'nama',
+          'kwarran',
+          'gudepNomor',
+          'namaPangkalan',
+          'updatedAt'
+        ]) &&
+        (!affected.hasAny(['role']) || incomingData.role in ['super_admin', 'admin_kwarcab', 'pelatih_pusdik', 'kwarran', 'gudep']) &&
+        (!affected.hasAny(['status']) || incomingData.status in ['menunggu', 'disetujui', 'ditolak']) &&
+        (!affected.hasAny(['approvedBy']) || isOptString(incomingData, 'approvedBy', 120)) &&
+        (!affected.hasAny(['approvedAt']) || isOptString(incomingData, 'approvedAt', 32)) &&
+        (!affected.hasAny(['rejectionNote']) || isOptString(incomingData, 'rejectionNote', 300)) &&
+        (!affected.hasAny(['golonganPenilai']) || !('golonganPenilai' in incomingData) || isValidGolongan(incomingData.golonganPenilai)) &&
+        (!affected.hasAny(['nama']) || (incomingData.nama is string && incomingData.nama.size() >= 1 && incomingData.nama.size() <= 120)) &&
+        (!affected.hasAny(['kwarran']) || isOptString(incomingData, 'kwarran', 64)) &&
+        (!affected.hasAny(['gudepNomor']) || isOptString(incomingData, 'gudepNomor', 40)) &&
+        (!affected.hasAny(['namaPangkalan']) || isOptString(incomingData, 'namaPangkalan', 140));
     }
 
     function isValidUserPrivateInfo(data) {
@@ -953,16 +981,20 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(uid) && isSignedIn() &&
-        isValidUserProfile(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() || (
-            request.auth.uid == uid &&
-            incoming().role == existing().role &&
-            incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'kwarran', 'gudepNomor', 'namaPangkalan', 'updatedAt'])
+          (isAdmin() && isValidAdminUserProfileUpdate(existing(), incoming())) || (
+            isValidUserProfile(incoming()) &&
+            incoming().uid == existing().uid &&
+            incoming().createdAt == existing().createdAt &&
+            (
+              isAdmin() || (
+                request.auth.uid == uid &&
+                incoming().role == existing().role &&
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'kwarran', 'gudepNomor', 'namaPangkalan', 'updatedAt'])
+              )
+            )
           )
         );
       allow delete: if isValidId(uid) && isAdmin();

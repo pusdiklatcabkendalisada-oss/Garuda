@@ -1536,6 +1536,12 @@ export default function App() {
           : a
       )
     );
+    if (accountId.startsWith('acc-')) {
+      setToast(
+        `Peran akun contoh ${target?.nama || 'pengguna'} diperbarui ke ${ROLE_MAP[nextRole].name} (mode lokal; akun ini belum terdaftar di Firebase Auth).`
+      );
+      return;
+    }
     if (!auth.currentUser) {
       setToast(
         `Peringatan: Peran ${target?.nama || 'pengguna'} hanya berubah lokal karena akun Google belum terhubung.`
@@ -1554,6 +1560,16 @@ export default function App() {
         );
       })
       .catch((err) => {
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (errCode === 'not-found') {
+          setToast(
+            `Peran ${target?.nama || 'pengguna'} diperbarui lokal (akun ini belum pernah masuk via Google/Firebase).`
+          );
+          return;
+        }
         if (target) {
           setAccounts((prev) => prev.map((a) => (a.id === accountId ? target : a)));
         }
@@ -1586,6 +1602,14 @@ export default function App() {
           : a
       )
     );
+    if (accountId.startsWith('acc-')) {
+      setToast(
+        status === 'disetujui'
+          ? `Akun contoh ${target?.namaPangkalan || target?.nama || ''} disetujui (mode lokal; belum terdaftar di Firebase Auth).`
+          : `Akun contoh ${target?.namaPangkalan || target?.nama || ''} ditolak / dinonaktifkan (mode lokal).`
+      );
+      return;
+    }
     if (!auth.currentUser) {
       setToast(
         `Peringatan: Status akun ${target?.namaPangkalan || target?.nama || ''} hanya berubah lokal karena akun Google belum terhubung.`
@@ -1606,6 +1630,16 @@ export default function App() {
         );
       })
       .catch((err) => {
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (errCode === 'not-found') {
+          setToast(
+            `Status akun ${target?.namaPangkalan || target?.nama || ''} diperbarui lokal (akun ini belum pernah masuk via Google/Firebase).`
+          );
+          return;
+        }
         if (target) {
           setAccounts((prev) => prev.map((a) => (a.id === accountId ? target : a)));
         }
@@ -1635,6 +1669,12 @@ export default function App() {
         ? { ...prev, assignedAdminAssessorId: undefined }
         : prev
     );
+    if (accountId.startsWith('acc-')) {
+      setToast(
+        `Golongan akun contoh ${target?.nama || 'Pelatih Pusdik'} ditetapkan ke ${golongan} (mode lokal).`
+      );
+      return;
+    }
     if (!auth.currentUser) {
       setToast(
         `Peringatan: Golongan ${target?.nama || 'Pelatih Pusdik'} hanya berubah lokal karena akun Google belum terhubung.`
@@ -1648,6 +1688,16 @@ export default function App() {
         );
       })
       .catch((err) => {
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (errCode === 'not-found') {
+          setToast(
+            `Golongan ${target?.nama || 'Pelatih Pusdik'} diperbarui lokal (akun ini belum pernah masuk via Google/Firebase).`
+          );
+          return;
+        }
         if (target) {
           setAccounts((prev) => prev.map((a) => (a.id === accountId ? target : a)));
         }

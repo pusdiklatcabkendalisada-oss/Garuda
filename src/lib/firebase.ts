@@ -631,12 +631,45 @@ export async function updateUserProfileInFirestore(
         : '';
     const detail = err instanceof Error ? err.message : String(err);
     console.error(`Firestore user profile update failed [users/${accountId}]:`, err);
+    if (code === 'not-found') {
+      const wrapped = new Error(
+        'Profil akun ini belum ada di Cloud Firestore (akun contoh atau belum pernah masuk menggunakan Akun Google).'
+      );
+      (wrapped as Error & { code?: string }).code = 'not-found';
+      throw wrapped;
+    }
+    if (code === 'permission-denied') {
+      try {
+        const snap = await getDoc(doc(db, 'users', accountId));
+        if (!snap.exists()) {
+          const wrapped = new Error(
+            'Profil akun ini belum ada di Cloud Firestore (akun contoh atau belum pernah masuk menggunakan Akun Google).'
+          );
+          (wrapped as Error & { code?: string }).code = 'not-found';
+          throw wrapped;
+        }
+      } catch (probeErr) {
+        if (
+          typeof probeErr === 'object' &&
+          probeErr !== null &&
+          'code' in probeErr &&
+          (probeErr as { code?: unknown }).code === 'not-found'
+        ) {
+          throw probeErr;
+        }
+      }
+      const roleInfo = await getFirebaseUserRoleInfo();
+      const emailInfo = auth.currentUser?.email || 'tanpa email';
+      const verifiedInfo = auth.currentUser?.emailVerified ? 'terverifikasi' : 'belum terverifikasi';
+      const msg = !roleInfo.isAdmin
+        ? `Akun Google yang sedang terhubung (${emailInfo}, ${verifiedInfo}) tidak memiliki izin Admin/Super Admin yang aktif. Silakan keluar lalu masuk kembali dengan akun Admin.`
+        : `Izin ditolak oleh Cloud Firestore saat memperbarui akun ini (${emailInfo}). Pastikan aturan keamanan sudah diperbarui lalu coba lagi.`;
+      const wrapped = new Error(msg);
+      (wrapped as Error & { code?: string }).code = 'permission-denied';
+      throw wrapped;
+    }
     const wrapped = new Error(
-      code === 'not-found'
-        ? 'Akun ini belum pernah masuk menggunakan Akun Google, sehingga profilnya belum ada di Cloud Firestore.'
-        : code === 'permission-denied'
-          ? 'Izin ditolak saat memperbarui profil akun. Pastikan Anda masuk dengan akun Admin/Super Admin yang terverifikasi.'
-          : `Gagal memperbarui profil akun${code ? ` (${code})` : ''}: ${detail}`
+      `Gagal memperbarui profil akun${code ? ` (${code})` : ''}: ${detail}`
     );
     if (code) (wrapped as Error & { code?: string }).code = code;
     throw wrapped;
