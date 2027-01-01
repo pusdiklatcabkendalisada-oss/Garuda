@@ -704,10 +704,8 @@ service cloud.firestore {
       let lockPath = /databases/$(database)/documents/appConfig/registrationLock;
       let baPath = /databases/$(database)/documents/gudepValidations/$(request.auth.uid);
       return (
-        exists(lockPath) && (
-          get(lockPath).data.payload.get('validationClosed', false) == true ||
-          get(lockPath).data.payload.get('dataFinalized', false) == true
-        )
+        exists(lockPath) &&
+        get(lockPath).data.payload.get('validationClosed', false) == true
       ) || (
         exists(baPath) && get(baPath).data.locked == true
       );
@@ -826,6 +824,66 @@ service cloud.firestore {
         data.dataChunk is string && data.dataChunk.size() >= 1 && data.dataChunk.size() <= 500000 &&
         isValidId(data.ownerUid) &&
         data.createdAt is timestamp;
+    }
+
+    function isValidCertificateVerification(data, verifyKey) {
+      return data.keys().hasAll([
+        'verifyKey',
+        'noRegistrasi',
+        'namaLengkap',
+        'golongan',
+        'gender',
+        'namaPangkalan',
+        'gudepNomor',
+        'kwarran',
+        'status',
+        'nomorSertifikat',
+        'isOfficial',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'verifyKey',
+          'noRegistrasi',
+          'namaLengkap',
+          'golongan',
+          'gender',
+          'namaPangkalan',
+          'gudepNomor',
+          'kwarran',
+          'status',
+          'nomorSertifikat',
+          'nomorSk',
+          'tanggalPelantikan',
+          'isOfficial',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.verifyKey == verifyKey &&
+        isValidId(data.verifyKey) &&
+        data.noRegistrasi is string && data.noRegistrasi.size() >= 1 && data.noRegistrasi.size() <= 80 &&
+        data.namaLengkap is string && data.namaLengkap.size() >= 1 && data.namaLengkap.size() <= 140 &&
+        data.golongan in ['Siaga', 'Penggalang', 'Penegak', 'Pandega'] &&
+        data.gender in ['Putra', 'Putri'] &&
+        data.namaPangkalan is string && data.namaPangkalan.size() >= 1 && data.namaPangkalan.size() <= 160 &&
+        data.gudepNomor is string && data.gudepNomor.size() >= 1 && data.gudepNomor.size() <= 50 &&
+        data.kwarran is string && data.kwarran.size() >= 1 && data.kwarran.size() <= 80 &&
+        data.status in [
+          'terdaftar',
+          'revisi_klarifikasi',
+          'lolos_administrasi',
+          'tidak_lolos_admin',
+          'lulus_garuda',
+          'belum_lulus_wawancara',
+          'tervalidasi_pelantikan',
+          'dilantik'
+        ] &&
+        data.nomorSertifikat is string && data.nomorSertifikat.size() >= 1 && data.nomorSertifikat.size() <= 100 &&
+        isOptString(data, 'nomorSk', 100) &&
+        isOptString(data, 'tanggalPelantikan', 32) &&
+        data.isOfficial is bool &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
     }
 
     // === Collection Rules ===
@@ -1298,6 +1356,17 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if false;
       allow delete: if isValidId(validationId) && isAdmin();
+    }
+
+    // 12. Public Certificate Verification Records (exact ID get-only; no listing; Admin-only writes)
+    match /certificateVerifications/{verifyKey} {
+      allow get: if isValidId(verifyKey);
+      allow list: if false;
+      allow create, update: if isValidId(verifyKey) && isAdmin() &&
+        isValidCertificateVerification(incoming(), verifyKey) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(verifyKey) && isAdmin();
     }
   }
 }

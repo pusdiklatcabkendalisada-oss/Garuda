@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Printer } from 'lucide-react';
+import { Printer, QrCode, RefreshCw } from 'lucide-react';
 import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
 import { GOLONGAN_ORDER, SOP_DATA, STATUS_META } from '../data/sopData';
+import {
+  buildCertificateVerifyUrl,
+  CERTIFICATE_THEMES,
+} from '../lib/certificateVerify';
 import type { AppSettings, Golongan, Participant } from '../types';
+import { GarudaCertificate } from './GarudaCertificate';
 import {
   formatSeatCode,
   ID_CARD_THEMES,
@@ -11,6 +16,7 @@ import {
   type IdCardHolderRole,
   type SeatAssignment,
 } from './PelantikanIdCard';
+import { RealQrCode } from './RealQrCode';
 
 export type DocType = 'kartu' | 'id' | 'sertifikat';
 
@@ -19,50 +25,10 @@ interface DocumentsViewProps {
   initialParticipantId?: string;
   initialDocType?: DocType;
   appSettings?: AppSettings;
-}
-
-function VerificationMatrixSvg({ code }: { code: string }) {
-  const cells = useMemo(() => {
-    const out: boolean[] = [];
-    let seed = 0;
-    for (let i = 0; i < code.length; i++) {
-      seed = (seed * 31 + code.charCodeAt(i)) % 9973;
-    }
-    for (let r = 0; r < 9; r++) {
-      for (let c = 0; c < 9; c++) {
-        const isCorner =
-          (r < 3 && c < 3) || (r < 3 && c > 5) || (r > 5 && c < 3);
-        if (isCorner) {
-          out.push(
-            (r === 0 || r === 2 || r === 6 || r === 8 || c === 0 || c === 2 || c === 6 || c === 8) ||
-              (r === 1 && c === 1) ||
-              (r === 1 && c === 7) ||
-              (r === 7 && c === 1)
-          );
-        } else {
-          seed = (seed * 37 + r * 17 + c * 29 + 11) % 1009;
-          out.push(seed % 2 === 0);
-        }
-      }
-    }
-    return out;
-  }, [code]);
-
-  return (
-    <svg
-      viewBox="0 0 90 90"
-      className="w-16 h-16 bg-white p-1 border border-stone-300"
-      aria-label={`Kode verifikasi ${code}`}
-    >
-      {cells.map((filled, idx) => {
-        const x = (idx % 9) * 10;
-        const y = Math.floor(idx / 9) * 10;
-        return filled ? (
-          <rect key={idx} x={x} y={y} width={9.5} height={9.5} fill="#1C1917" />
-        ) : null;
-      })}
-    </svg>
-  );
+  pelantikanDate?: string;
+  onOpenVerify?: () => void;
+  canSyncPublicQr?: boolean;
+  onSyncPublicQr?: () => Promise<void>;
 }
 
 function formatTanggalPanjang(dateStr?: string) {
@@ -81,6 +47,10 @@ export function DocumentsView({
   initialParticipantId,
   initialDocType = 'kartu',
   appSettings = DEFAULT_APP_SETTINGS,
+  pelantikanDate,
+  onOpenVerify,
+  canSyncPublicQr = false,
+  onSyncPublicQr,
 }: DocumentsViewProps) {
   const scoped = participants;
 
@@ -94,6 +64,7 @@ export function DocumentsView({
   const [idGolonganFilter, setIdGolonganFilter] = useState<'semua' | Golongan>('semua');
   const [idRoleFilter, setIdRoleFilter] = useState<'both' | 'PESERTA' | 'ORANG TUA'>('both');
   const [useHyphen, setUseHyphen] = useState<boolean>(false);
+  const [syncingQr, setSyncingQr] = useState<boolean>(false);
 
   useEffect(() => {
     if (initialParticipantId) {
@@ -124,10 +95,6 @@ export function DocumentsView({
     participant.status
   );
   const isEligibleForCert = ['lulus_garuda', 'dilantik'].includes(participant.status);
-
-  const nomorSertifikatDisplay =
-    participant.nomorSertifikat ||
-    `SERT/GRD-${participant.golongan[0]}/2026/${participant.noRegistrasi.slice(-3)} (Draf)`;
 
   const filteredIdParticipants = useMemo(() => {
     const base = idGolonganFilter === 'semua'
@@ -412,11 +379,61 @@ export function DocumentsView({
           </div>
         </div>
       )}
-      {docType === 'sertifikat' && !isEligibleForCert && (
-        <div className="no-print px-4 py-3 border border-amber-200 bg-amber-50 text-xs text-amber-900">
-          Catatan: Status peserta saat ini adalah{' '}
-          <strong>{STATUS_META[participant.status].label}</strong>. E-Sertifikat resmi terbit
-          setelah dikonfirmasi Resmi Dilantik oleh Admin/Super Admin Kwarcab.
+      {docType === 'sertifikat' && (
+        <div className="no-print space-y-3 border border-stone-200 bg-white p-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-stone-700">
+              <span className="font-semibold text-stone-500">Warna Sertifikat:</span>
+              {GOLONGAN_ORDER.map((g) => (
+                <span key={g} className="inline-flex items-center gap-1.5 font-medium">
+                  <span
+                    className="w-3 h-3 rounded-xs border border-black/15 inline-block"
+                    style={{ backgroundColor: CERTIFICATE_THEMES[g].primary }}
+                  />
+                  {g}: {CERTIFICATE_THEMES[g].colorName}
+                </span>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {canSyncPublicQr && onSyncPublicQr && (
+                <button
+                  type="button"
+                  disabled={syncingQr}
+                  onClick={async () => {
+                    setSyncingQr(true);
+                    try {
+                      await onSyncPublicQr();
+                    } finally {
+                      setSyncingQr(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-stone-300 bg-white text-stone-800 hover:bg-stone-50 disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingQr ? 'animate-spin' : ''}`} />
+                  {syncingQr ? 'Menyinkronkan...' : 'Sinkronkan QR ke Publik'}
+                </button>
+              )}
+              {onOpenVerify && (
+                <button
+                  type="button"
+                  onClick={onOpenVerify}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  Scan Verifikasi Keaslian
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!isEligibleForCert && (
+            <div className="px-3.5 py-2.5 border border-amber-200 bg-amber-50 rounded-lg text-xs text-amber-900">
+              Catatan: Status peserta saat ini adalah{' '}
+              <strong>{STATUS_META[participant.status].label}</strong>. E-Sertifikat resmi terbit
+              setelah dikonfirmasi Resmi Dilantik oleh Admin/Super Admin Kwarcab.
+            </div>
+          )}
         </div>
       )}
 
@@ -488,7 +505,11 @@ export function DocumentsView({
               </dl>
 
               <div className="flex flex-col items-center gap-2 shrink-0 self-center sm:self-start">
-                <VerificationMatrixSvg code={participant.noRegistrasi} />
+                <RealQrCode
+                  value={buildCertificateVerifyUrl(participant.noRegistrasi)}
+                  size={72}
+                  alt={`QR Code verifikasi ${participant.noRegistrasi}`}
+                />
                 <div className="text-[10px] font-mono text-stone-500 tabular-nums">
                   {participant.noRegistrasi}
                 </div>
@@ -598,81 +619,11 @@ export function DocumentsView({
         )}
 
         {docType === 'sertifikat' && (
-          <div className="print-area-clean w-full max-w-[840px] aspect-[1.414/1] bg-[#FFFEFA] border-[6px] border-double border-[#785A36] p-8 sm:p-10 flex flex-col justify-between text-center relative shadow-sm">
-            <div className="space-y-2">
-              <img
-                src={appSettings.logoUrl}
-                alt={`Logo ${appSettings.appName}`}
-                referrerPolicy="no-referrer"
-                className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover mx-auto border border-[#B45309]/50"
-              />
-              <div className="text-[11px] sm:text-xs font-semibold tracking-[0.2em] text-[#785A36] uppercase">
-                {appSettings.organizationName}
-              </div>
-              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#231A16]">
-                SERTIFIKAT PRAMUKA GARUDA
-              </h2>
-              <div className="text-xs font-mono text-stone-600 tabular-nums">
-                Nomor: {nomorSertifikatDisplay}
-              </div>
-            </div>
-
-            <div className="space-y-3 my-4">
-              <div className="text-xs sm:text-sm text-stone-600">
-                Dengan ini menyatakan dan menganugerahkan kepada:
-              </div>
-              <div className="text-2xl sm:text-4xl font-bold text-[#231A16] border-b border-stone-300 pb-2 inline-block px-6">
-                {participant.namaLengkap}
-              </div>
-              <div className="text-xs sm:text-sm text-stone-700 leading-relaxed max-w-2xl mx-auto">
-                NTA Ayo Pramuka <span className="font-mono">{participant.ntaKta}</span> · Gudep{' '}
-                <span className="font-mono">{participant.gudepNomor}</span> ·{' '}
-                {participant.namaPangkalan} · Kwartir Ranting {participant.kwarran}
-              </div>
-              <div className="text-xs sm:text-sm text-stone-700 pt-1">
-                Telah memenuhi syarat kecakapan, lulus seleksi administrasi & wawancara, dan resmi
-                dikukuhkan sebagai
-              </div>
-              <div
-                className="text-lg sm:text-xl font-bold tracking-wide"
-                style={{ color: sop.headerColor }}
-              >
-                PRAMUKA {participant.golongan.toUpperCase()} GARUDA
-              </div>
-              <div className="text-[11px] text-stone-500 font-mono tabular-nums">
-                Berdasarkan Surat Keputusan No. {participant.nomorSk || 'SK/014/KWC-BJN/IV/2026'}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 items-end gap-4 pt-2 text-xs">
-              <div className="flex flex-col items-start gap-1">
-                <VerificationMatrixSvg
-                  code={`${nomorSertifikatDisplay}|${participant.noRegistrasi}`}
-                />
-                <span className="text-[10px] font-mono text-stone-500 tabular-nums">
-                  Verifikasi: {participant.noRegistrasi}
-                </span>
-              </div>
-
-              <div className="text-[11px] text-stone-500">
-                Ditetapkan di Bojonegoro
-                <br />
-                Pada tanggal {formatTanggalPanjang(participant.tanggalPelantikan)}
-              </div>
-
-              <div className="text-right">
-                <div className="text-[11px] text-stone-600">
-                  Kwartir Cabang Gerakan Pramuka
-                  <br />
-                  Bojonegoro, Ketua
-                </div>
-                <div className="h-12" />
-                <div className="font-bold text-stone-900 border-t border-stone-400 pt-1 inline-block min-w-[160px]">
-                  Ketua Kwarcab Bojonegoro
-                </div>
-              </div>
-            </div>
-          </div>
+          <GarudaCertificate
+            participant={participant}
+            appSettings={appSettings}
+            defaultPelantikanDate={pelantikanDate}
+          />
         )}
       </div>
     </div>

@@ -43,6 +43,11 @@ import type {
   StaffInvite,
   UserAccount,
 } from '../types';
+import {
+  buildVerificationRecordFromParticipant,
+  normalizeCertificateVerifyKey,
+  type CertificateVerificationRecord,
+} from './certificateVerify';
 
 const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -1275,12 +1280,37 @@ export async function pushParticipantGudepBiodataPatch(
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code || '')
         : '';
-    const message =
-      code === 'permission-denied'
-        ? 'Edit data peserta terkunci oleh sistem (Masa Validasi ditutup, Finalisasi aktif, atau BA Validasi sudah dicetak).'
-        : `Gagal menyimpan perubahan data peserta${code ? ` (${code})` : ''}: ${
-            err instanceof Error ? err.message : String(err)
-          }`;
+    let message = `Gagal menyimpan perubahan data peserta${code ? ` (${code})` : ''}: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
+    if (code === 'permission-denied') {
+      try {
+        const [lockSnap, baSnap, pSnap] = await Promise.all([
+          getDoc(doc(db, 'appConfig', 'registrationLock')).catch(() => null),
+          getDoc(doc(db, 'gudepValidations', uid)).catch(() => null),
+          getDoc(doc(db, 'participants', participantId)).catch(() => null),
+        ]);
+        const isValClosed = Boolean(lockSnap?.exists() && lockSnap.data()?.payload?.validationClosed);
+        const isBaLocked = Boolean(baSnap?.exists() && baSnap.data()?.locked);
+        const ownerMismatch = Boolean(pSnap?.exists() && pSnap.data()?.ownerUid !== uid);
+        if (isBaLocked) {
+          message =
+            'Edit data peserta terkunci karena BA Validasi Data Peserta sudah dicetak/disahkan oleh Gudep.';
+        } else if (isValClosed) {
+          message =
+            'Edit data peserta terkunci karena Masa Validasi pasca-kelulusan sudah ditutup oleh Admin Kwarcab.';
+        } else if (ownerMismatch) {
+          message =
+            'Peserta ini didaftarkan melalui akun berbeda sehingga tidak dapat diedit oleh akun Gudep ini. Hubungi Admin Kwarcab untuk perubahan data.';
+        } else {
+          message =
+            'Perubahan ditolak oleh Cloud Firestore. Pastikan akun Gudep Anda sudah masuk ulang dan data valid, lalu coba simpan kembali.';
+        }
+      } catch {
+        message =
+          'Edit data peserta terkunci (Masa Validasi ditutup atau BA Validasi sudah dicetak/disahkan oleh Gudep).';
+      }
+    }
     const wrapped = new Error(message);
     if (code) (wrapped as Error & { code?: string }).code = code;
     throw wrapped;
@@ -2534,6 +2564,109 @@ function chunkArray<T>(items: T[], size: number): T[][] {
     out.push(items.slice(i, i + size));
   }
   return out;
+}
+
+export async function upsertCertificateVerificationInFirestore(
+  participant: Participant
+): Promise<CertificateVerificationRecord | null> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return null;
+  const record = buildVerificationRecordFromParticipant(participant);
+  if (!record.verifyKey) return null;
+
+  const docPayload: Record<string, unknown> = {
+    verifyKey: record.verifyKey,
+    noRegistrasi: clampMinStr(record.noRegistrasi, 1, 80, record.verifyKey),
+    namaLengkap: clampMinStr(record.namaLengkap, 1, 140, 'Peserta'),
+    golongan: record.golongan,
+    gender: record.gender,
+    namaPangkalan: clampMinStr(record.namaPangkalan, 1, 160, '-'),
+    gudepNomor: clampMinStr(record.gudepNomor, 1, 50, '-'),
+    kwarran: clampMinStr(record.kwarran, 1, 80, '-'),
+    status: record.status,
+    nomorSertifikat: clampMinStr(record.nomorSertifikat, 1, 100, record.verifyKey),
+    isOfficial: Boolean(record.isOfficial),
+    updatedByUid: uid,
+    updatedAt: serverTimestamp(),
+  };
+  if (record.nomorSk) docPayload.nomorSk = clampStr(record.nomorSk, 100);
+  if (record.tanggalPelantikan) docPayload.tanggalPelantikan = clampStr(record.tanggalPelantikan, 32);
+
+  await setDoc(doc(db, 'certificateVerifications', record.verifyKey), docPayload);
+  return record;
+}
+
+export async function bulkSyncCertificateVerificationsInFirestore(
+  participants: Participant[]
+): Promise<{ synced: number; failed: number }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Akun Google/Firebase belum terhubung.');
+  }
+  const eligible = participants.filter(
+    (p) => p.noRegistrasi.trim() && ['lulus_garuda', 'tervalidasi_pelantikan', 'dilantik'].includes(p.status)
+  );
+  let synced = 0;
+  let failed = 0;
+  for (const batchItems of chunkArray(eligible, 200)) {
+    try {
+      const batch = writeBatch(db);
+      for (const p of batchItems) {
+        const record = buildVerificationRecordFromParticipant(p);
+        if (!record.verifyKey) continue;
+        const docPayload: Record<string, unknown> = {
+          verifyKey: record.verifyKey,
+          noRegistrasi: clampMinStr(record.noRegistrasi, 1, 80, record.verifyKey),
+          namaLengkap: clampMinStr(record.namaLengkap, 1, 140, 'Peserta'),
+          golongan: record.golongan,
+          gender: record.gender,
+          namaPangkalan: clampMinStr(record.namaPangkalan, 1, 160, '-'),
+          gudepNomor: clampMinStr(record.gudepNomor, 1, 50, '-'),
+          kwarran: clampMinStr(record.kwarran, 1, 80, '-'),
+          status: record.status,
+          nomorSertifikat: clampMinStr(record.nomorSertifikat, 1, 100, record.verifyKey),
+          isOfficial: Boolean(record.isOfficial),
+          updatedByUid: uid,
+          updatedAt: serverTimestamp(),
+        };
+        if (record.nomorSk) docPayload.nomorSk = clampStr(record.nomorSk, 100);
+        if (record.tanggalPelantikan) docPayload.tanggalPelantikan = clampStr(record.tanggalPelantikan, 32);
+        batch.set(doc(db, 'certificateVerifications', record.verifyKey), docPayload);
+      }
+      await batch.commit();
+      synced += batchItems.length;
+    } catch (err) {
+      console.warn('Gagal menyinkronkan sebagian QR verifikasi sertifikat:', err);
+      failed += batchItems.length;
+    }
+  }
+  return { synced, failed };
+}
+
+export async function fetchCertificateVerificationFromFirestore(
+  rawKey: string
+): Promise<CertificateVerificationRecord | null> {
+  const verifyKey = normalizeCertificateVerifyKey(rawKey);
+  if (!verifyKey) return null;
+  const snap = await getDoc(doc(db, 'certificateVerifications', verifyKey));
+  if (!snap.exists()) return null;
+  const data = snap.data() as Record<string, unknown>;
+  return {
+    verifyKey: String(data.verifyKey || verifyKey),
+    noRegistrasi: String(data.noRegistrasi || verifyKey),
+    namaLengkap: String(data.namaLengkap || ''),
+    golongan: (data.golongan as CertificateVerificationRecord['golongan']) || 'Siaga',
+    gender: data.gender === 'Putri' ? 'Putri' : 'Putra',
+    namaPangkalan: String(data.namaPangkalan || '-'),
+    gudepNomor: String(data.gudepNomor || '-'),
+    kwarran: String(data.kwarran || '-'),
+    status: (data.status as CertificateVerificationRecord['status']) || 'dilantik',
+    nomorSertifikat: String(data.nomorSertifikat || '-'),
+    ...(data.nomorSk ? { nomorSk: String(data.nomorSk) } : {}),
+    ...(data.tanggalPelantikan ? { tanggalPelantikan: String(data.tanggalPelantikan) } : {}),
+    isOfficial: Boolean(data.isOfficial),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
 }
 
 // Initial startup connectivity check (per skill guidelines)

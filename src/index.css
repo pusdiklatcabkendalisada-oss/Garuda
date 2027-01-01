@@ -49,6 +49,11 @@
     margin: 5mm;
   }
 
+  @page certificate-a4 {
+    size: A4 portrait;
+    margin: 0mm;
+  }
+
   body {
     background: #ffffff !important;
     color: #000000 !important;
@@ -131,5 +136,19 @@
     background: #ffffff !important;
     box-shadow: none !important;
     border: none !important;
+  }
+
+  .certificate-print-sheet {
+    page: certificate-a4;
+    width: 210mm !important;
+    height: 297mm !important;
+    max-width: none !important;
+    margin: 0 auto !important;
+    border: none !important;
+    box-shadow: none !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 }

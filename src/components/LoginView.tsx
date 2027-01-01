@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, CalendarDays, LogIn, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, CalendarDays, LogIn, QrCode, UserPlus, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
 import { formatTanggalIdPanjang, KWARRAN_BOJONEGORO } from '../data/sopData';
@@ -26,6 +26,7 @@ interface LoginViewProps {
   onLoginSuccess: (account: UserAccount) => void;
   onRegisterGudep: (account: UserAccount) => void;
   onBackToApp?: () => void;
+  onOpenVerify?: () => void;
 }
 
 function GoogleMark() {
@@ -60,6 +61,7 @@ export function LoginView({
   onLoginSuccess,
   onRegisterGudep,
   onBackToApp,
+  onOpenVerify,
 }: LoginViewProps) {
   const [mode, setMode] = useState<'login' | 'register_gudep'>(initialMode);
   const [pendingGoogleUser, setPendingGoogleUser] = useState<User | null>(null);
@@ -484,6 +486,32 @@ export function LoginView({
                 {submitting ? 'Menyimpan profil...' : 'Simpan Profil & Lanjutkan'}
               </button>
             </form>
+          )}
+
+          {onOpenVerify && (
+            <div className="bg-white border border-stone-200/90 rounded-2xl shadow-[0_2px_8px_rgba(28,25,23,0.04)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                  <QrCode className="w-5 h-5 text-amber-900" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-stone-900">
+                    Scan Verifikasi Keaslian
+                  </div>
+                  <div className="text-xs text-stone-600 mt-0.5 leading-snug">
+                    Pindai QR Code atau cek nomor E-Sertifikat Pramuka Garuda tanpa perlu login.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenVerify}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-xs font-semibold border border-stone-300 bg-stone-50 hover:bg-stone-100 text-stone-900 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <QrCode className="w-4 h-4" />
+                Buka Pemindai QR
+              </button>
+            </div>
           )}
         </div>
       </div>

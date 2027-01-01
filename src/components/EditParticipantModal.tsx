@@ -306,9 +306,9 @@ export function EditParticipantModal({
           </div>
 
           <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-[11px] text-amber-950 leading-relaxed">
-            Data dapat diperbaiki selama <strong>Masa Validasi masih dibuka</strong>,{' '}
-            <strong>Finalisasi Data belum diaktifkan Admin Kwarcab</strong>, dan{' '}
-            <strong>BA Validasi Data Peserta belum dicetak/disahkan</strong> oleh Gudep.
+            Perbaikan biodata peserta dibuka selama <strong>Masa Validasi pasca-kelulusan masih dibuka</strong>{' '}
+            dan <strong>BA Validasi Data Peserta belum dicetak/disahkan</strong> oleh Gudep.
+            (Nomor Registrasi dan Golongan bersifat permanen.)
           </div>
 
           {error && (

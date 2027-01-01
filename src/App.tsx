@@ -12,6 +12,7 @@ import {
   MapPin,
   Menu,
   Printer,
+  QrCode,
   RotateCcw,
   Settings,
   ShieldCheck,
@@ -39,6 +40,7 @@ import { RegisterModal } from './components/RegisterModal';
 import { ScenarioView } from './components/ScenarioView';
 import { SopView } from './components/SopView';
 import { TimelineView } from './components/TimelineView';
+import { VerifyCertificateModal } from './components/VerifyCertificateModal';
 import {
   INITIAL_SELECTION_BATCHES,
   makeDefaultYearBatches,
@@ -103,7 +105,10 @@ import {
   subscribePublicAppSettings,
   subscribeToRealtimeFirestore,
   updateUserProfileInFirestore,
+  upsertCertificateVerificationInFirestore,
+  bulkSyncCertificateVerificationsInFirestore,
 } from './lib/firebase';
+import { isCertificateEligibleStatus } from './lib/certificateVerify';
 import {
   promoteDraftCacheToParticipant,
   slotIdToFileDocId,
@@ -196,6 +201,19 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('beranda');
   const [activeKwarran, setActiveKwarran] = useState<string>('Sukosewu');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
+  const [verifyInitialCode, setVerifyInitialCode] = useState('');
+
+  // Auto-open certificate verification modal if opened from a scanned QR URL (?verify=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('verify');
+    if (code && code.trim()) {
+      setVerifyInitialCode(code.trim());
+      setVerifyModalOpen(true);
+    }
+  }, []);
 
   const [participants, setParticipants] = useState<Participant[]>(() => {
     try {
@@ -1608,13 +1626,13 @@ export default function App() {
       'system',
       'registration-lock',
       nextValidationClosed
-        ? 'Menutup Masa Validasi sehingga Edit Data Peserta pada akun Gudep terkunci.'
-        : 'Membuka kembali Masa Validasi sehingga akun Gudep (yang belum cetak BA) dapat mengedit data.',
+        ? 'Menutup Masa Validasi pasca-kelulusan sehingga Edit Data Peserta pada akun Gudep terkunci.'
+        : 'Membuka kembali Masa Validasi pasca-kelulusan sehingga akun Gudep (yang belum cetak BA) dapat memperbaiki data.',
       activeBatch?.tahun
     );
     setToast(
       nextValidationClosed
-        ? 'Masa Validasi resmi ditutup. Fitur Edit Data Peserta pada akun Gudep kini terkunci.'
+        ? 'Masa Validasi pasca-kelulusan resmi ditutup. Edit Data Peserta pada akun Gudep kini terkunci.'
         : 'Masa Validasi dibuka kembali untuk akun Gudep yang belum mencetak BA Validasi.'
     );
   }
@@ -1646,8 +1664,8 @@ export default function App() {
     }
     setToast(
       nextFinal
-        ? 'Data peserta dinyatakan final. Tombol Bagi Acak Penilai Admin aktif & edit Gudep terkunci.'
-        : 'Finalisasi data dibatalkan. Generate pembagian tugas dikunci kembali.'
+        ? 'Daftar peserta pendaftaran dinyatakan final. Tombol Bagi Acak Penilai Admin aktif (edit biodata Gudep tetap dibuka hingga validasi ditutup).'
+        : 'Finalisasi daftar pendaftaran dibatalkan. Generate pembagian tugas dikunci kembali.'
     );
   }
 
@@ -1670,12 +1688,8 @@ export default function App() {
       throw new Error(msg);
     }
     if (registrationLock.validationClosed) {
-      const msg = 'Edit data peserta terkunci karena Masa Validasi sudah ditutup Admin Kwarcab.';
-      setToast(msg);
-      throw new Error(msg);
-    }
-    if (registrationLock.dataFinalized) {
-      const msg = 'Edit data peserta terkunci karena Finalisasi Data Peserta sudah diaktifkan.';
+      const msg =
+        'Edit data peserta terkunci karena Masa Validasi pasca-kelulusan sudah ditutup Admin Kwarcab.';
       setToast(msg);
       throw new Error(msg);
     }
@@ -2178,6 +2192,16 @@ export default function App() {
     inFlightUpdateIdsRef.current.participants.delete(updated.id);
     for (const gp of updatedParticipations) {
       inFlightUpdateIdsRef.current.participations.delete(gp.id);
+    }
+
+    // Keep public certificate verification record synced when Admin updates eligible/inaugurated participant
+    if (
+      (role === 'super_admin' || role === 'admin_kwarcab') &&
+      isCertificateEligibleStatus(updated.status)
+    ) {
+      void upsertCertificateVerificationInFirestore(updated).catch((err) => {
+        console.warn('Public QR verification sync skipped:', err);
+      });
     }
 
     appendAuditLog(
@@ -3399,6 +3423,20 @@ export default function App() {
           onDismissSessionNotice={() => setSessionNotice(null)}
           onLoginSuccess={handleLoginSuccess}
           onRegisterGudep={handleRegisterGudep}
+          onOpenVerify={() => {
+            setVerifyInitialCode('');
+            setVerifyModalOpen(true);
+          }}
+        />
+        <VerifyCertificateModal
+          open={verifyModalOpen}
+          onClose={() => {
+            setVerifyModalOpen(false);
+            setVerifyInitialCode('');
+          }}
+          initialCode={verifyInitialCode}
+          localParticipants={[]}
+          appName={appSettings.appName}
         />
         {toast && (
           <div
@@ -3495,6 +3533,21 @@ export default function App() {
             </button>
           );
         })}
+
+        <div className="pt-2 mt-2 border-t border-white/10">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setVerifyInitialCode('');
+              setVerifyModalOpen(true);
+            }}
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-amber-200 hover:bg-white/8 hover:text-amber-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <QrCode className="w-4 h-4 shrink-0" />
+            <span className="truncate">Verifikasi Keaslian</span>
+          </button>
+        </div>
       </nav>
 
       {/* Account Footer */}
@@ -3607,6 +3660,18 @@ export default function App() {
             <span className="hidden sm:inline text-xs text-stone-600 whitespace-nowrap max-w-[180px] truncate">
               {currentUser.namaPangkalan || currentUser.nama}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                setVerifyInitialCode('');
+                setVerifyModalOpen(true);
+              }}
+              aria-label="Scan verifikasi keaslian sertifikat"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Verifikasi QR</span>
+            </button>
             {(role === 'gudep' || role === 'admin_kwarcab' || role === 'super_admin') && (
               <button
                 type="button"
@@ -3716,6 +3781,10 @@ export default function App() {
               onViewFiles={(p) => {
                 setDrawerInitialTab('admin');
                 setSelectedParticipant(p);
+              }}
+              onOpenVerify={() => {
+                setVerifyInitialCode('');
+                setVerifyModalOpen(true);
               }}
             />
           )}
@@ -3847,6 +3916,34 @@ export default function App() {
               initialParticipantId={printTarget?.id}
               initialDocType={printTarget?.docType}
               appSettings={appSettings}
+              pelantikanDate={pelantikanDate}
+              onOpenVerify={() => {
+                setVerifyInitialCode('');
+                setVerifyModalOpen(true);
+              }}
+              canSyncPublicQr={role === 'super_admin' || role === 'admin_kwarcab'}
+              onSyncPublicQr={async () => {
+                try {
+                  const res = await bulkSyncCertificateVerificationsInFirestore(participants);
+                  if (res.failed > 0) {
+                    setToast(
+                      `Sinkronisasi QR selesai sebagian: ${res.synced} berhasil, ${res.failed} gagal.`
+                    );
+                  } else if (res.synced === 0) {
+                    setToast('Belum ada peserta berstatus Lulus / Tervalidasi / Dilantik untuk disinkronkan.');
+                  } else {
+                    setToast(
+                      `${res.synced} QR verifikasi sertifikat berhasil disinkronkan ke server publik.`
+                    );
+                  }
+                } catch (err) {
+                  setToast(
+                    err instanceof Error
+                      ? `Gagal menyinkronkan QR verifikasi: ${err.message}`
+                      : 'Gagal menyinkronkan QR verifikasi sertifikat.'
+                  );
+                }
+              }}
             />
           )}
 
@@ -4123,6 +4220,18 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Certificate QR Verification Modal (available on all accounts) */}
+      <VerifyCertificateModal
+        open={verifyModalOpen}
+        onClose={() => {
+          setVerifyModalOpen(false);
+          setVerifyInitialCode('');
+        }}
+        initialCode={verifyInitialCode}
+        localParticipants={scopedParticipants}
+        appName={appSettings.appName}
+      />
 
       {/* Toast Notification */}
       {toast && (

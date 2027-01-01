@@ -1,4 +1,4 @@
-import { ArrowRight, CalendarDays, FileText } from 'lucide-react';
+import { ArrowRight, CalendarDays, FileText, QrCode } from 'lucide-react';
 import {
   canRoleScoreInterviewGolongan,
   DEFAULT_APP_SETTINGS,
@@ -18,6 +18,7 @@ interface DashboardViewProps {
   onOpenRegister: () => void;
   onSelectParticipant: (p: Participant) => void;
   onViewFiles?: (p: Participant) => void;
+  onOpenVerify?: () => void;
 }
 
 function countParticipantFiles(p: Participant): number {
@@ -38,6 +39,7 @@ export function DashboardView({
   onOpenRegister,
   onSelectParticipant,
   onViewFiles,
+  onOpenVerify,
 }: DashboardViewProps) {
   const roleDef = ROLE_MAP[role];
   const scopedParticipants = participants;
@@ -143,6 +145,16 @@ export function DashboardView({
               >
                 Lihat Skenario
               </button>
+              {onOpenVerify && (
+                <button
+                  type="button"
+                  onClick={onOpenVerify}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[40px] rounded-xl text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  Verifikasi QR
+                </button>
+              )}
             </div>
           </div>
         </div>
