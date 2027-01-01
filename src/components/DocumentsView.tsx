@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Printer } from 'lucide-react';
 import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
-import { SOP_DATA, STATUS_META } from '../data/sopData';
-import type { AppSettings, Participant } from '../types';
+import { GOLONGAN_ORDER, SOP_DATA, STATUS_META } from '../data/sopData';
+import type { AppSettings, Golongan, Participant } from '../types';
+import {
+  formatSeatCode,
+  ID_CARD_THEMES,
+  parseSeatFromText,
+  PelantikanIdCard,
+  type IdCardHolderRole,
+  type SeatAssignment,
+} from './PelantikanIdCard';
 
 export type DocType = 'kartu' | 'id' | 'sertifikat';
 
@@ -81,6 +89,12 @@ export function DocumentsView({
   );
   const [docType, setDocType] = useState<DocType>(initialDocType);
 
+  // Pelantikan ID Card controls
+  const [idLayoutMode, setIdLayoutMode] = useState<'single_pair' | 'a4_sheet'>('a4_sheet');
+  const [idGolonganFilter, setIdGolonganFilter] = useState<'semua' | Golongan>('semua');
+  const [idRoleFilter, setIdRoleFilter] = useState<'both' | 'PESERTA' | 'ORANG TUA'>('both');
+  const [useHyphen, setUseHyphen] = useState<boolean>(false);
+
   useEffect(() => {
     if (initialParticipantId) {
       setSelectedId(initialParticipantId);
@@ -114,9 +128,85 @@ export function DocumentsView({
   const nomorSertifikatDisplay =
     participant.nomorSertifikat ||
     `SERT/GRD-${participant.golongan[0]}/2026/${participant.noRegistrasi.slice(-3)} (Draf)`;
-  const nomorIdDisplay =
-    participant.nomorIdPelantikan ||
-    `PLT-${participant.golongan[0]}-${participant.noRegistrasi.slice(-3)}`;
+
+  const filteredIdParticipants = useMemo(() => {
+    const base = idGolonganFilter === 'semua'
+      ? scoped
+      : scoped.filter((p) => p.golongan === idGolonganFilter);
+    return base;
+  }, [scoped, idGolonganFilter]);
+
+  // Resolve ID Pelantikan (Banjar–Saf) strictly from Data Peserta (realtime sync)
+  const resolvePelantikanCode = (p: Participant): {
+    seat: SeatAssignment | null;
+    fallbackCode: string;
+  } => {
+    const seatFromSesi = parseSeatFromText(p.sesiPelantikan);
+    if (seatFromSesi) return { seat: seatFromSesi, fallbackCode: '' };
+    const seatFromId = parseSeatFromText(p.nomorIdPelantikan);
+    if (seatFromId) return { seat: seatFromId, fallbackCode: '' };
+    const rawSesi = (p.sesiPelantikan || '').trim();
+    if (rawSesi) return { seat: null, fallbackCode: rawSesi };
+    const rawId = (p.nomorIdPelantikan || '').trim();
+    if (rawId && !/^PLT-/i.test(rawId)) return { seat: null, fallbackCode: rawId };
+    return { seat: null, fallbackCode: '' };
+  };
+
+  const singleResolved = useMemo(
+    () => resolvePelantikanCode(participant),
+    [participant]
+  );
+
+  const idCardItems = useMemo(() => {
+    const items: Array<{
+      key: string;
+      participant: Participant;
+      holderRole: IdCardHolderRole;
+      seat: SeatAssignment | null;
+      fallbackCode: string;
+    }> = [];
+
+    filteredIdParticipants.forEach((p) => {
+      const resolved = resolvePelantikanCode(p);
+
+      if (idRoleFilter === 'both' || idRoleFilter === 'PESERTA') {
+        items.push({
+          key: `${p.id}-peserta`,
+          participant: p,
+          holderRole: 'PESERTA',
+          seat: resolved.seat,
+          fallbackCode: resolved.fallbackCode,
+        });
+      }
+      if (idRoleFilter === 'both' || idRoleFilter === 'ORANG TUA') {
+        items.push({
+          key: `${p.id}-ortu`,
+          participant: p,
+          holderRole: 'ORANG TUA',
+          seat: resolved.seat,
+          fallbackCode: resolved.fallbackCode,
+        });
+      }
+    });
+    return items;
+  }, [filteredIdParticipants, idRoleFilter]);
+
+  const idCardSheets = useMemo(() => {
+    const sheets: Array<typeof idCardItems> = [];
+    for (let i = 0; i < idCardItems.length; i += 9) {
+      sheets.push(idCardItems.slice(i, i + 9));
+    }
+    return sheets;
+  }, [idCardItems]);
+
+  const dbSeatAssignedCount = useMemo(
+    () =>
+      filteredIdParticipants.filter((p) => {
+        const r = resolvePelantikanCode(p);
+        return Boolean(r.seat || r.fallbackCode);
+      }).length,
+    [filteredIdParticipants]
+  );
 
   return (
     <div className="space-y-6">
@@ -192,11 +282,134 @@ export function DocumentsView({
       </div>
 
       {/* Contextual Notice if participant not yet at stage */}
-      {docType === 'id' && !isEligibleForId && (
+      {docType === 'id' && idLayoutMode === 'single_pair' && !isEligibleForId && (
         <div className="no-print px-4 py-3 border border-amber-200 bg-amber-50 text-xs text-amber-900">
           Catatan: Status peserta saat ini adalah{' '}
           <strong>{STATUS_META[participant.status].label}</strong>. ID Peserta Pelantikan resmi
           diterbitkan setelah peserta dinyatakan lulus wawancara dan tervalidasi.
+        </div>
+      )}
+      {docType === 'id' && (
+        <div className="no-print space-y-3 border border-stone-200 bg-white p-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-stone-500 mr-1">Mode Cetak:</span>
+              <button
+                onClick={() => setIdLayoutMode('a4_sheet')}
+                className={`px-3 py-1.5 text-xs font-medium border cursor-pointer ${
+                  idLayoutMode === 'a4_sheet'
+                    ? 'bg-[#231A16] text-white border-[#231A16]'
+                    : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                }`}
+              >
+                Lembar A4 (9 Kartu · 3×3)
+              </button>
+              <button
+                onClick={() => setIdLayoutMode('single_pair')}
+                className={`px-3 py-1.5 text-xs font-medium border cursor-pointer ${
+                  idLayoutMode === 'single_pair'
+                    ? 'bg-[#231A16] text-white border-[#231A16]'
+                    : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                }`}
+              >
+                1 Peserta (Peserta & Orang Tua)
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-stone-700">
+              {GOLONGAN_ORDER.map((g) => (
+                <span key={g} className="inline-flex items-center gap-1.5 font-medium">
+                  <span
+                    className="w-3 h-3 rounded-xs border border-black/15 inline-block"
+                    style={{ backgroundColor: ID_CARD_THEMES[g].swatchBg }}
+                  />
+                  {g}: {ID_CARD_THEMES[g].colorName}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              {idLayoutMode === 'a4_sheet' && (
+                <label className="space-y-1 min-w-[210px]">
+                  <span className="text-[11px] font-medium text-stone-600 block">
+                    Filter Golongan
+                  </span>
+                  <select
+                    value={idGolonganFilter}
+                    onChange={(e) => setIdGolonganFilter(e.target.value as 'semua' | Golongan)}
+                    className="w-full px-2.5 py-1.5 border border-stone-300 bg-white text-xs"
+                  >
+                    <option value="semua">Semua Golongan ({scoped.length})</option>
+                    {GOLONGAN_ORDER.map((g) => (
+                      <option key={g} value={g}>
+                        {g} — {ID_CARD_THEMES[g].colorName} (
+                        {scoped.filter((p) => p.golongan === g).length})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label className="space-y-1 min-w-[220px]">
+                <span className="text-[11px] font-medium text-stone-600 block">Jenis Kartu</span>
+                <select
+                  value={idRoleFilter}
+                  onChange={(e) =>
+                    setIdRoleFilter(e.target.value as 'both' | 'PESERTA' | 'ORANG TUA')
+                  }
+                  className="w-full px-2.5 py-1.5 border border-stone-300 bg-white text-xs"
+                >
+                  <option value="both">Peserta & Orang Tua (2/peserta)</option>
+                  <option value="PESERTA">Hanya Peserta</option>
+                  <option value="ORANG TUA">Hanya Orang Tua</option>
+                </select>
+              </label>
+
+              {idLayoutMode === 'single_pair' && (
+                <div className="space-y-1">
+                  <span className="text-[11px] font-medium text-stone-600 block">
+                    ID Pelantikan (dari Data Peserta)
+                  </span>
+                  <div className="px-3 py-1.5 bg-stone-50 border border-stone-200 text-xs font-mono font-bold text-stone-900">
+                    {singleResolved.seat
+                      ? formatSeatCode(singleResolved.seat, useHyphen)
+                      : singleResolved.fallbackCode || 'Belum diisi'}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-end pb-1 text-[11px] text-stone-700">
+              <input
+                type="checkbox"
+                checked={useHyphen}
+                onChange={(e) => setUseHyphen(e.target.checked)}
+                className="accent-[#231A16]"
+              />
+              Format tanda hubung ({useHyphen ? '25-A' : '25A'})
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 text-[11px] text-stone-600">
+            <span>
+              <strong>Tersinkron otomatis dari Data Peserta:</strong>{' '}
+              {dbSeatAssignedCount}/{filteredIdParticipants.length} peserta sudah memiliki kode ID
+              Pelantikan. Ubah atau impor Excel di menu <strong>Data Peserta</strong> untuk
+              memperbarui nomor secara realtime.
+            </span>
+            <span>
+              <strong>Total Cetak:</strong>{' '}
+              <strong>
+                {idLayoutMode === 'a4_sheet'
+                  ? `${idCardItems.length} kartu (${idCardSheets.length} lembar A4)`
+                  : idRoleFilter === 'both'
+                    ? '2 kartu (Peserta & Orang Tua)'
+                    : '1 kartu'}
+              </strong>
+            </span>
+          </div>
         </div>
       )}
       {docType === 'sertifikat' && !isEligibleForCert && (
@@ -291,67 +504,96 @@ export function DocumentsView({
           </div>
         )}
 
-        {docType === 'id' && (
-          <div className="print-area-clean w-[340px] bg-white border border-stone-300 shadow-sm overflow-hidden flex flex-col">
-            <div
-              className="pt-4 pb-5 px-5 text-center text-white"
-              style={{ backgroundColor: '#231A16' }}
-            >
-              <div className="w-12 h-2 rounded-full bg-white/25 mx-auto mb-4" />
-              <img
-                src={appSettings.logoUrl}
-                alt={`Logo ${appSettings.appName}`}
-                referrerPolicy="no-referrer"
-                className="w-16 h-16 rounded-full object-cover mx-auto border-2 border-amber-300 bg-[#FAF6EB]"
-              />
-              <div className="text-[10px] tracking-widest text-amber-200 mt-3 font-medium uppercase">
-                {appSettings.organizationShortName}
-              </div>
-              <div className="text-base font-bold tracking-tight mt-0.5">
-                PESERTA PELANTIKAN
-              </div>
-              <div className="text-xs text-stone-300">Pramuka Garuda</div>
+        {docType === 'id' && idLayoutMode === 'single_pair' && (
+          <div className="id-card-print-root w-full flex flex-col items-center gap-6">
+            <div className="no-print flex flex-wrap justify-center gap-6">
+              {(idRoleFilter === 'both' || idRoleFilter === 'PESERTA') && (
+                <PelantikanIdCard
+                  participant={participant}
+                  holderRole="PESERTA"
+                  seat={singleResolved.seat}
+                  fallbackCode={singleResolved.fallbackCode}
+                  withHyphen={useHyphen}
+                  organizationShortName={appSettings.organizationShortName}
+                />
+              )}
+              {(idRoleFilter === 'both' || idRoleFilter === 'ORANG TUA') && (
+                <PelantikanIdCard
+                  participant={participant}
+                  holderRole="ORANG TUA"
+                  seat={singleResolved.seat}
+                  fallbackCode={singleResolved.fallbackCode}
+                  withHyphen={useHyphen}
+                  organizationShortName={appSettings.organizationShortName}
+                />
+              )}
             </div>
 
-            <div
-              className="py-2 text-center text-xs font-bold tracking-widest text-white"
-              style={{ backgroundColor: sop.headerColor }}
-            >
-              {participant.golongan.toUpperCase()} GARUDA
+            {/* True-scale A4 9-up sheet used when printing single participant pair */}
+            <div className="hidden print:grid id-card-a4-sheet">
+              {(idRoleFilter === 'both' || idRoleFilter === 'PESERTA') && (
+                <PelantikanIdCard
+                  participant={participant}
+                  holderRole="PESERTA"
+                  seat={singleResolved.seat}
+                  fallbackCode={singleResolved.fallbackCode}
+                  withHyphen={useHyphen}
+                  organizationShortName={appSettings.organizationShortName}
+                  compactForSheet
+                />
+              )}
+              {(idRoleFilter === 'both' || idRoleFilter === 'ORANG TUA') && (
+                <PelantikanIdCard
+                  participant={participant}
+                  holderRole="ORANG TUA"
+                  seat={singleResolved.seat}
+                  fallbackCode={singleResolved.fallbackCode}
+                  withHyphen={useHyphen}
+                  organizationShortName={appSettings.organizationShortName}
+                  compactForSheet
+                />
+              )}
             </div>
+          </div>
+        )}
 
-            <div className="p-6 text-center space-y-3 flex-1">
-              <div className="font-mono text-xs font-semibold text-stone-500 tabular-nums">
-                {nomorIdDisplay}
+        {docType === 'id' && idLayoutMode === 'a4_sheet' && (
+          <div className="id-card-print-root w-full flex flex-col items-center gap-8">
+            {idCardSheets.length === 0 ? (
+              <div className="p-8 bg-white border border-stone-300 text-xs text-stone-600">
+                Tidak ada peserta pada filter golongan yang dipilih.
               </div>
-              <div className="text-lg font-bold text-stone-900 leading-snug">
-                {participant.namaLengkap}
-              </div>
-              <div className="text-xs text-stone-600">
-                <div>{participant.namaPangkalan}</div>
-                <div className="mt-0.5">
-                  Gudep {participant.gudepNomor} · Kwarran {participant.kwarran}
+            ) : (
+              idCardSheets.map((sheet, sheetIdx) => (
+                <div key={`sheet-${sheetIdx}`} className="w-full flex flex-col items-center gap-2">
+                  <div className="no-print text-[11px] font-semibold text-stone-600">
+                    Lembar A4 #{sheetIdx + 1} — {sheet.length} dari 9 kartu (ukuran potong 3×3)
+                  </div>
+                  <div className="id-card-a4-sheet w-full max-w-[760px] aspect-[210/297] bg-white p-3 border border-stone-300 shadow-sm grid grid-cols-3 grid-rows-3 gap-1.5">
+                    {sheet.map((card) => (
+                      <PelantikanIdCard
+                        key={card.key}
+                        participant={card.participant}
+                        holderRole={card.holderRole}
+                        seat={card.seat}
+                        fallbackCode={card.fallbackCode}
+                        withHyphen={useHyphen}
+                        organizationShortName={appSettings.organizationShortName}
+                        compactForSheet
+                      />
+                    ))}
+                    {Array.from({ length: Math.max(0, 9 - sheet.length) }).map((_, emptyIdx) => (
+                      <div
+                        key={`empty-${emptyIdx}`}
+                        className="no-print border border-dashed border-stone-200 bg-stone-50/50 flex items-center justify-center text-[10px] text-stone-400"
+                      >
+                        Slot kosong
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-
-              <div className="pt-3 border-t border-stone-200 text-xs">
-                <div className="text-stone-500">Sesi / Kursi</div>
-                <div className="font-semibold text-stone-900 mt-0.5">
-                  {participant.sesiPelantikan || 'Gelombang I — Menunggu Finalisasi'}
-                </div>
-                <div className="text-[11px] text-stone-500 mt-1">
-                  {formatTanggalPanjang(participant.tanggalPelantikan)}
-                </div>
-              </div>
-
-              <div className="pt-2 flex justify-center">
-                <VerificationMatrixSvg code={nomorIdDisplay + participant.ntaKta} />
-              </div>
-            </div>
-
-            <div className="px-4 py-2.5 bg-stone-50 border-t border-stone-200 text-center text-[10px] text-stone-500 font-mono tabular-nums">
-              {participant.nomorSk || 'SK/014/KWC-BJN/IV/2026'}
-            </div>
+              ))
+            )}
           </div>
         )}
 

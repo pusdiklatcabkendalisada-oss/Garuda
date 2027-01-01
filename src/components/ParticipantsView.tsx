@@ -1,16 +1,26 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   FileText,
   Lock,
+  Pencil,
   Plus,
   Printer,
   Search,
+  ShieldCheck,
   Shuffle,
   Unlock,
+  Upload,
   X,
 } from 'lucide-react';
+import {
+  exportPelantikanExcelByGolongan,
+  parsePelantikanExcelFile,
+  type PelantikanImportResult,
+} from '../lib/pelantikanExcel';
 import {
   canRoleScoreInterviewGolongan,
   exportParticipantsCsv,
@@ -21,6 +31,7 @@ import {
 import { GOLONGAN_ORDER, KWARRAN_BOJONEGORO, SOP_DATA, STATUS_META } from '../data/sopData';
 import type {
   Golongan,
+  GudepBaValidasiRecord,
   Participant,
   ParticipantStatus,
   RegistrationLockState,
@@ -44,8 +55,26 @@ interface ParticipantsViewProps {
     assessorId: string | undefined
   ) => void;
   onToggleRegistrationClosed: () => void;
+  onToggleValidationClosed?: () => void;
   onToggleDataFinalized: () => void;
   onDistributeAdminRandom: (mode: 'hanya_belum' | 'acak_ulang') => AdminDistributionSummary | null;
+  onUpdateParticipantAdminFields?: (
+    participantId: string,
+    patch: { sesiPelantikan?: string }
+  ) => Promise<void>;
+  onBulkApplyPelantikanNumbers?: (
+    updates: Array<{
+      participantId: string;
+      sesiPelantikan: string;
+    }>
+  ) => Promise<number>;
+  onEditParticipant?: (p: Participant) => void;
+  onOpenBaValidasi?: (record?: GudepBaValidasiRecord | null) => void;
+  onOpenReceiptPdf?: (p: Participant) => void;
+  ownGudepBaValidasi?: GudepBaValidasiRecord | null;
+  gudepValidations?: GudepBaValidasiRecord[];
+  onUnlockGudepValidation?: (record: GudepBaValidasiRecord) => Promise<void>;
+  activeBatchCodeLabel?: string;
 }
 
 function countParticipantFiles(p: Participant): number {
@@ -68,8 +97,18 @@ export function ParticipantsView({
   onPrintDocument,
   onAssignAssessor,
   onToggleRegistrationClosed,
+  onToggleValidationClosed,
   onToggleDataFinalized,
   onDistributeAdminRandom,
+  onUpdateParticipantAdminFields,
+  onBulkApplyPelantikanNumbers,
+  onEditParticipant,
+  onOpenBaValidasi,
+  onOpenReceiptPdf,
+  ownGudepBaValidasi = null,
+  gudepValidations = [],
+  onUnlockGudepValidation,
+  activeBatchCodeLabel,
 }: ParticipantsViewProps) {
   const [query, setQuery] = useState('');
   const [golonganFilter, setGolonganFilter] = useState<'Semua' | Golongan>('Semua');
@@ -80,8 +119,90 @@ export function ParticipantsView({
   const [distMode, setDistMode] = useState<'hanya_belum' | 'acak_ulang'>('acak_ulang');
   const [lastSummary, setLastSummary] = useState<AdminDistributionSummary | null>(null);
 
+  // Admin inline seat number editing (No. Reg is strictly system-generated & read-only)
+  const [editingSeatId, setEditingSeatId] = useState<string | null>(null);
+  const [seatDraft, setSeatDraft] = useState('');
+  const [savingFieldId, setSavingFieldId] = useState<string | null>(null);
+
+  // Excel export/import Nomor ID Pelantikan modal
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [excelGolongan, setExcelGolongan] = useState<'Semua' | Golongan>('Siaga');
+  const [excelExportNotice, setExcelExportNotice] = useState<string | null>(null);
+  const [excelFileName, setExcelFileName] = useState<string | null>(null);
+  const [excelParsing, setExcelParsing] = useState(false);
+  const [excelApplying, setExcelApplying] = useState(false);
+  const [excelResult, setExcelResult] = useState<PelantikanImportResult | null>(null);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const [baListModalOpen, setBaListModalOpen] = useState(false);
+  const [unlockingBaId, setUnlockingBaId] = useState<string | null>(null);
+
+  async function handleSelectExcelFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setExcelFileName(file.name);
+    setExcelParsing(true);
+    setExcelResult(null);
+    try {
+      const parsed = await parsePelantikanExcelFile(file, participants, excelGolongan);
+      setExcelResult(parsed);
+    } finally {
+      setExcelParsing(false);
+      if (excelInputRef.current) excelInputRef.current.value = '';
+    }
+  }
+
+  async function handleApplyExcelImport() {
+    if (!onBulkApplyPelantikanNumbers || !excelResult) return;
+    const changed = excelResult.matchedRows.filter((row) => row.changed);
+    if (changed.length === 0) return;
+    setExcelApplying(true);
+    try {
+      await onBulkApplyPelantikanNumbers(
+        changed.map((row) => ({
+          participantId: row.participant.id,
+          sesiPelantikan: row.nextCode,
+        }))
+      );
+      setExcelModalOpen(false);
+      setExcelResult(null);
+      setExcelFileName(null);
+      setExcelExportNotice(null);
+    } catch {
+      // Error toast displayed upstream
+    } finally {
+      setExcelApplying(false);
+    }
+  }
+
+  async function saveSeatField(participantId: string) {
+    if (!onUpdateParticipantAdminFields) return;
+    setSavingFieldId(`seat-${participantId}`);
+    try {
+      await onUpdateParticipantAdminFields(participantId, {
+        sesiPelantikan: seatDraft.trim(),
+      });
+      setEditingSeatId(null);
+    } catch {
+      // Toast error handled upstream
+    } finally {
+      setSavingFieldId(null);
+    }
+  }
+
   const canRegister = role === 'gudep' || role === 'admin_kwarcab' || role === 'super_admin';
   const canAssign = role === 'admin_kwarcab' || role === 'super_admin';
+  const isGudep = role === 'gudep';
+  const isValidationClosed = Boolean(registrationLock.validationClosed);
+  const isDataFinalized = Boolean(registrationLock.dataFinalized);
+  const isBaSealed = Boolean(ownGudepBaValidasi?.locked);
+  const isGudepEditLocked = isValidationClosed || isDataFinalized || isBaSealed;
+  const gudepEditLockReason = isBaSealed
+    ? 'BA Validasi Data Peserta sudah dicetak/disahkan oleh Gudep.'
+    : isDataFinalized
+      ? 'Finalisasi Data Peserta sudah diaktifkan oleh Admin Kwarcab.'
+      : isValidationClosed
+        ? 'Masa Validasi telah ditutup oleh Admin Kwarcab.'
+        : '';
   const canGenerateDistribution =
     canAssign && registrationLock.registrationClosed && registrationLock.dataFinalized;
 
@@ -180,6 +301,24 @@ export function ParticipantsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canAssign && onBulkApplyPelantikanNumbers && (
+            <button
+              type="button"
+              disabled={participants.length === 0}
+              onClick={() => {
+                setExcelResult(null);
+                setExcelFileName(null);
+                setExcelExportNotice(null);
+                setExcelGolongan(golonganFilter !== 'Semua' ? golonganFilter : 'Siaga');
+                setExcelModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-medium border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              title="Unduh Excel data peserta per golongan & impor kode ID Pelantikan (Banjar-Saf, cth: 25A)"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              ID Pelantikan (Excel)
+            </button>
+          )}
           {canAssign && (
             <button
               type="button"
@@ -221,6 +360,34 @@ export function ParticipantsView({
             <Download className="w-3.5 h-3.5" />
             Unduh CSV
           </button>
+          {isGudep && onOpenBaValidasi && participants.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenBaValidasi(ownGudepBaValidasi)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                isBaSealed
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                  : 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+              }`}
+              title={
+                isBaSealed
+                  ? 'Lihat atau cetak ulang BA Validasi Data Peserta yang sudah disahkan'
+                  : 'Cetak & kirim online BA Validasi Data Peserta (otomatis mengunci edit data)'
+              }
+            >
+              {isBaSealed ? (
+                <>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Lihat / Cetak BA Validasi
+                </>
+              ) : (
+                <>
+                  <Printer className="w-3.5 h-3.5" />
+                  Cetak BA Validasi
+                </>
+              )}
+            </button>
+          )}
           {canRegister && (
             <button
               type="button"
@@ -239,19 +406,19 @@ export function ParticipantsView({
         </div>
       </div>
 
-      {/* Registration Close & Data Finalization Gate (Admin Kwarcab / Super Admin) */}
+      {/* Registration Close, Validation Close & Data Finalization Gate (Admin Kwarcab / Super Admin) */}
       {canAssign && (
         <div className="border border-stone-200/90 rounded-2xl shadow-[0_1px_3px_rgba(28,25,23,0.04)] bg-white p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs font-semibold text-stone-900">
-              Syarat Generate Pembagian Tugas Penilai Administrasi
+              Kontrol Pendaftaran, Masa Validasi & Finalisasi Data Peserta
             </div>
             <p className="text-xs text-stone-600">
               {canGenerateDistribution
-                ? 'Pendaftaran sudah ditutup dan data peserta sudah final. Pembagian tugas acak siap dijalankan.'
+                ? 'Pendaftaran sudah ditutup, data peserta final, dan edit data akun Gudep terkunci. Pembagian tugas acak siap dijalankan.'
                 : !registrationLock.registrationClosed
-                  ? 'Tutup pendaftaran peserta terlebih dahulu (Tahap 3), lalu finalisasi data peserta sebelum melakukan generate pembagian tugas.'
-                  : 'Pendaftaran sudah ditutup. Klik Finalisasi Data Peserta untuk mengaktifkan generate pembagian tugas.'}
+                  ? 'Tutup pendaftaran peserta (Tahap 1), tutup masa validasi untuk mengunci edit Gudep (Tahap 2), lalu finalisasi data peserta (Tahap 3).'
+                  : 'Saat masa validasi ditutup atau finalisasi diaktifkan, fitur Edit Data Peserta pada akun Gudep otomatis terkunci di seluruh perangkat.'}
             </p>
           </div>
 
@@ -278,6 +445,31 @@ export function ParticipantsView({
               )}
             </button>
 
+            {onToggleValidationClosed && (
+              <button
+                type="button"
+                onClick={onToggleValidationClosed}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl font-medium border cursor-pointer whitespace-nowrap transition-colors ${
+                  isValidationClosed
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                    : 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                }`}
+                title="Mengunci atau membuka kembali fitur Edit Data Peserta pada seluruh akun Gudep"
+              >
+                {isValidationClosed ? (
+                  <>
+                    <Unlock className="w-3.5 h-3.5" />
+                    2. Validasi Ditutup (Buka)
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5" />
+                    2. Tutup Masa Validasi
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               disabled={!registrationLock.registrationClosed}
@@ -292,15 +484,85 @@ export function ParticipantsView({
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               {registrationLock.dataFinalized
-                ? '2. Data Final (Batalkan)'
-                : '2. Finalisasi Data Peserta'}
+                ? '3. Data Final (Batalkan)'
+                : '3. Finalisasi Data Peserta'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setBaListModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl font-medium border border-stone-300 bg-stone-50 text-stone-800 hover:bg-stone-100 cursor-pointer whitespace-nowrap transition-colors"
+              title="Lihat daftar Gugus Depan yang telah mengesahkan & mencetak BA Validasi Data Peserta"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+              BA Validasi ({gudepValidations.length})
             </button>
           </div>
         </div>
       )}
 
-      {/* Closed Registration Notice for Gudep */}
-      {!canAssign && registrationLock.registrationClosed && (
+      {/* Status Notice for Gudep (Edit & BA Validasi) */}
+      {isGudep && (
+        <div className="space-y-2">
+          {isBaSealed && ownGudepBaValidasi ? (
+            <div className="px-4 py-3 border border-emerald-200 rounded-xl bg-emerald-50 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <span>
+                  <strong>BA Validasi Data Peserta ({ownGudepBaValidasi.nomorBa})</strong> telah
+                  dicetak &amp; dikirim online oleh Gudep pada{' '}
+                  {new Date(ownGudepBaValidasi.printedAt).toLocaleString('id-ID', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                  . Fitur <strong>Edit Data Peserta kini terkunci</strong>.
+                </span>
+              </div>
+              {onOpenBaValidasi && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBaValidasi(ownGudepBaValidasi)}
+                  className="text-[11px] font-semibold underline text-emerald-900 cursor-pointer shrink-0"
+                >
+                  Cetak Ulang BA
+                </button>
+              )}
+            </div>
+          ) : isGudepEditLocked ? (
+            <div className="px-4 py-3 border border-stone-200 rounded-xl bg-stone-50 text-xs text-stone-700 flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+              <span>
+                Fitur <strong>Edit Data Peserta terkunci</strong>: {gudepEditLockReason}
+              </span>
+            </div>
+          ) : (
+            participants.length > 0 && (
+              <div className="px-4 py-3 border border-amber-200 rounded-xl bg-amber-50/80 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <Pencil className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    Masa Validasi sedang <strong>dibuka</strong>. Gunakan tombol{' '}
+                    <strong>Edit Data</strong> untuk memperbaiki biodata peserta. Setelah data benar,
+                    klik <strong>Cetak BA Validasi</strong> untuk mengirim pengesahan online (setelah
+                    itu edit data akan otomatis terkunci).
+                  </span>
+                </div>
+              </div>
+            )
+          )}
+          {registrationLock.registrationClosed && !isBaSealed && !isGudepEditLocked && (
+            <div className="px-4 py-2.5 border border-stone-200 rounded-xl bg-stone-50 text-[11px] text-stone-600 flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+              <span>Pendaftaran peserta baru telah ditutup oleh Admin Kwarcab.</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!canAssign && !isGudep && registrationLock.registrationClosed && (
         <div className="px-4 py-3 border border-stone-200 rounded-xl bg-stone-50 text-xs text-stone-700 flex items-center gap-2">
           <Lock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
           <span>
@@ -469,6 +731,60 @@ export function ParticipantsView({
                     </div>
                   </div>
 
+                  {canAssign && onUpdateParticipantAdminFields && (
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-100 text-xs">
+                      <span className="text-[11px] font-medium text-stone-500">
+                        ID Pelantikan (Banjar–Saf):
+                      </span>
+                      {editingSeatId === p.id ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={seatDraft}
+                            onChange={(e) => setSeatDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void saveSeatField(p.id);
+                              if (e.key === 'Escape') setEditingSeatId(null);
+                            }}
+                            placeholder="25A"
+                            maxLength={64}
+                            className="w-24 px-2 py-1 text-xs font-mono border border-stone-400 rounded-lg bg-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingFieldId === `seat-${p.id}`}
+                            onClick={() => void saveSeatField(p.id)}
+                            className="p-1.5 rounded-lg bg-[#231A16] text-white cursor-pointer disabled:opacity-50"
+                            aria-label="Simpan ID Pelantikan"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSeatId(null)}
+                            className="p-1.5 rounded-lg border border-stone-300 text-stone-600 cursor-pointer"
+                            aria-label="Batal"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSeatId(p.id);
+                            setSeatDraft(p.sesiPelantikan || '');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-stone-200 bg-stone-50 text-xs font-mono font-semibold text-stone-800 hover:bg-stone-100 cursor-pointer"
+                        >
+                          <span>{p.sesiPelantikan || 'Isi 25A'}</span>
+                          <Pencil className="w-3 h-3 text-stone-500" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {canAssign && (
                     <div className="space-y-1">
                       <label className="block text-[10px] font-medium text-stone-500">
@@ -504,7 +820,32 @@ export function ParticipantsView({
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {isGudep && onEditParticipant && (
+                      <button
+                        type="button"
+                        disabled={isGudepEditLocked}
+                        onClick={() => onEditParticipant(p)}
+                        title={isGudepEditLocked ? gudepEditLockReason : 'Edit biodata peserta'}
+                        className={`min-h-[42px] px-3 py-2 inline-flex items-center justify-center gap-1 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+                          isGudepEditLocked
+                            ? 'border-stone-200 bg-stone-100 text-stone-400 cursor-not-allowed'
+                            : 'border-stone-300 bg-white text-stone-800 hover:bg-stone-100 cursor-pointer'
+                        }`}
+                      >
+                        {isGudepEditLocked ? (
+                          <>
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Terkunci</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit Data</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onSelectParticipant(p)}
@@ -526,6 +867,17 @@ export function ParticipantsView({
                           <span>{countParticipantFiles(p)}</span>
                         </button>
                       )}
+                    {isGudep && onOpenReceiptPdf && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenReceiptPdf(p)}
+                        className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                        title="Unduh Bukti Pendaftaran (PDF)"
+                        aria-label="Unduh Bukti Pendaftaran PDF"
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
+                    )}
                     {(role === 'gudep' || role === 'admin_kwarcab' || role === 'super_admin') && (
                       <button
                         type="button"
@@ -562,6 +914,11 @@ export function ParticipantsView({
                 <th className="py-3 px-4 font-semibold whitespace-nowrap">No. Reg / KTA</th>
                 <th className="py-3 px-4 font-semibold min-w-[190px]">Nama Peserta</th>
                 <th className="py-3 px-4 font-semibold whitespace-nowrap">Golongan</th>
+                {canAssign && (
+                  <th className="py-3 px-3 font-semibold whitespace-nowrap min-w-[155px]">
+                    ID Pelantikan (Banjar–Saf)
+                  </th>
+                )}
                 <th className="py-3 px-4 font-semibold min-w-[170px]">Pangkalan / Kwarran</th>
                 <th className="py-3 px-4 font-semibold whitespace-nowrap">Status Tahap</th>
                 {canAssign && (
@@ -585,8 +942,12 @@ export function ParticipantsView({
                 return (
                   <tr key={p.id} className="hover:bg-stone-50/80 transition-colors">
                     <td className="py-3 px-4 align-top">
-                      <div className="font-mono font-medium text-stone-900 tabular-nums">
-                        {p.noRegistrasi}
+                      <div
+                        className="inline-flex items-center gap-1 font-mono font-medium text-stone-900 tabular-nums"
+                        title="No. Registrasi dibuat otomatis oleh sistem dan bersifat permanen (tidak dapat diedit)"
+                      >
+                        <span>{p.noRegistrasi}</span>
+                        <Lock className="w-2.5 h-2.5 text-stone-400 shrink-0" aria-hidden="true" />
                       </div>
                       <div className="font-mono text-[11px] text-stone-500 tabular-nums mt-0.5">
                         {p.ntaKta}
@@ -605,6 +966,67 @@ export function ParticipantsView({
                         {p.golongan}
                       </span>
                     </td>
+                    {canAssign && (
+                      <td className="py-3 px-3 align-top whitespace-nowrap">
+                        {onUpdateParticipantAdminFields && editingSeatId === p.id ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={seatDraft}
+                              onChange={(e) => setSeatDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void saveSeatField(p.id);
+                                if (e.key === 'Escape') setEditingSeatId(null);
+                              }}
+                              placeholder="25A"
+                              maxLength={64}
+                              className="w-24 px-2 py-1 text-[11px] font-mono border border-stone-400 rounded bg-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingFieldId === `seat-${p.id}`}
+                              onClick={() => void saveSeatField(p.id)}
+                              className="p-1 rounded bg-[#231A16] text-white cursor-pointer disabled:opacity-50"
+                              aria-label="Simpan ID Pelantikan"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingSeatId(null)}
+                              className="p-1 rounded border border-stone-300 text-stone-600 cursor-pointer"
+                              aria-label="Batal"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!onUpdateParticipantAdminFields) return;
+                              setEditingSeatId(p.id);
+                              setSeatDraft(p.sesiPelantikan || '');
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-mono cursor-pointer transition-colors ${
+                              p.sesiPelantikan
+                                ? 'border-stone-300 bg-stone-50 font-semibold text-stone-900 hover:bg-stone-100'
+                                : 'border-dashed border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-50'
+                            }`}
+                            title="Klik untuk input manual kode ID Pelantikan (contoh: 25A)"
+                          >
+                            <span>{p.sesiPelantikan || '+ Isi 25A'}</span>
+                            {onUpdateParticipantAdminFields && (
+                              <Pencil className="w-2.5 h-2.5 opacity-70" />
+                            )}
+                          </button>
+                        )}
+                        <div className="text-[10px] text-stone-400 mt-0.5">
+                          Cth: 25A (Banjar 25, Saf A)
+                        </div>
+                      </td>
+                    )}
                     <td className="py-3 px-4 align-top">
                       <div className="text-stone-800 font-medium">{p.namaPangkalan}</div>
                       <div className="text-[11px] text-stone-500 mt-0.5">
@@ -684,12 +1106,48 @@ export function ParticipantsView({
                               <span>Berkas ({countParticipantFiles(p)})</span>
                             </button>
                           )}
+                        {isGudep && onEditParticipant && (
+                          <button
+                            type="button"
+                            disabled={isGudepEditLocked}
+                            onClick={() => onEditParticipant(p)}
+                            title={isGudepEditLocked ? gudepEditLockReason : 'Edit biodata peserta'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                              isGudepEditLocked
+                                ? 'border-stone-200 bg-stone-100 text-stone-400 cursor-not-allowed'
+                                : 'border-stone-300 bg-white text-stone-800 hover:bg-stone-100 cursor-pointer'
+                            }`}
+                          >
+                            {isGudepEditLocked ? (
+                              <>
+                                <Lock className="w-3 h-3" />
+                                <span>Terkunci</span>
+                              </>
+                            ) : (
+                              <>
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit Data</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                         <button
                           onClick={() => onSelectParticipant(p)}
                           className="px-3 py-1.5 rounded-lg text-[11px] font-medium border border-stone-300 bg-white text-stone-800 hover:bg-stone-100 cursor-pointer transition-colors"
                         >
                           {getPrimaryActionLabel(p)}
                         </button>
+                        {isGudep && onOpenReceiptPdf && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenReceiptPdf(p)}
+                            className="p-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 cursor-pointer transition-colors"
+                            title="Unduh Bukti Pendaftaran (PDF)"
+                            aria-label="Unduh Bukti Pendaftaran PDF"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {(role === 'gudep' ||
                           role === 'admin_kwarcab' ||
                           role === 'super_admin') && (
@@ -914,6 +1372,339 @@ export function ParticipantsView({
               >
                 <Shuffle className="w-3.5 h-3.5" />
                 Jalankan Pembagian Acak
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Export / Import Nomor ID Pelantikan (Excel) Modal */}
+      {excelModalOpen && canAssign && onBulkApplyPelantikanNumbers && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-stone-200 rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-stone-200 flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-stone-900">
+                  Ekspor & Impor ID Pelantikan Banjar–Saf (Excel)
+                </h2>
+                <p className="text-xs text-stone-600 mt-0.5 leading-relaxed">
+                  Unduh data peserta per golongan (.xlsx), isi kolom{' '}
+                  <strong>ID Pelantikan (Banjar-Saf)</strong> contoh <strong>25A</strong> (25 =
+                  Banjar, A = Saf), lalu unggah kembali untuk sinkronisasi realtime ke semua akun
+                  dan langsung tercetak di ID Card Pelantikan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExcelModalOpen(false)}
+                className="p-1 text-stone-500 hover:text-stone-900 cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 overflow-y-auto text-xs">
+              {/* Step 1: Download template per golongan */}
+              <div className="p-4 border border-stone-200 rounded-xl bg-stone-50/70 space-y-3">
+                <div className="font-semibold text-stone-900">
+                  1. Pilih Golongan & Unduh Excel Data Peserta
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                  <select
+                    value={excelGolongan}
+                    onChange={(e) => {
+                      setExcelGolongan(e.target.value as 'Semua' | Golongan);
+                      setExcelResult(null);
+                      setExcelFileName(null);
+                      setExcelExportNotice(null);
+                    }}
+                    className="px-3 py-2 min-h-[40px] rounded-xl text-xs font-medium border border-stone-300 bg-white text-stone-800"
+                    aria-label="Pilih Golongan Excel ID Pelantikan"
+                  >
+                    <option value="Semua">Semua Golongan (4 Sheet)</option>
+                    {GOLONGAN_ORDER.map((g) => (
+                      <option key={g} value={g}>
+                        Golongan {g} ({participants.filter((p) => p.golongan === g).length} peserta)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = exportPelantikanExcelByGolongan(
+                        excelGolongan,
+                        participants,
+                        activeBatchCodeLabel
+                      );
+                      setExcelExportNotice(
+                        `Berhasil mengunduh ${res.fileName} (${res.totalExported} peserta).`
+                      );
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-white border border-stone-300 text-stone-900 hover:bg-stone-100 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Unduh Excel Data Peserta
+                  </button>
+                </div>
+                {excelExportNotice && (
+                  <div className="text-emerald-800 font-medium">{excelExportNotice}</div>
+                )}
+              </div>
+
+              {/* Step 2: Upload filled Excel */}
+              <div className="p-4 border border-stone-200 rounded-xl bg-white space-y-3">
+                <div className="font-semibold text-stone-900">
+                  2. Unggah File Excel yang Sudah Diisi
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{excelParsing ? 'Membaca file...' : 'Pilih File Excel (.xlsx)'}</span>
+                    <input
+                      ref={excelInputRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      onChange={handleSelectExcelFile}
+                      className="hidden"
+                      disabled={excelParsing || excelApplying}
+                    />
+                  </label>
+                  {excelFileName && (
+                    <span className="font-mono text-[11px] text-stone-600">{excelFileName}</span>
+                  )}
+                </div>
+                <p className="text-[11px] text-stone-500">
+                  Pencocokan otomatis berdasarkan <strong>No. Registrasi</strong> (cadangan NTA jika
+                  unik). Baris dengan kolom ID Pelantikan kosong tidak akan menghapus data lama.
+                </p>
+              </div>
+
+              {/* Errors */}
+              {excelResult && excelResult.errors.length > 0 && (
+                <div className="p-3.5 border border-red-200 bg-red-50 rounded-xl text-red-900 space-y-1">
+                  {excelResult.errors.map((err, i) => (
+                    <div key={i}>{err}</div>
+                  ))}
+                </div>
+              )}
+
+              {/* Preview Summary & Table */}
+              {excelResult && excelResult.matchedRows.length > 0 && (() => {
+                const changedRows = excelResult.matchedRows.filter((r) => r.changed);
+                return (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                      <span className="font-semibold text-stone-900">
+                        Pratinjau Impor: {excelResult.matchedRows.length} cocok
+                      </span>
+                      <span className="font-semibold text-emerald-800">
+                        {changedRows.length} berubah
+                      </span>
+                      {excelResult.skippedRows.length > 0 && (
+                        <span className="font-semibold text-amber-800">
+                          {excelResult.skippedRows.length} dilewati
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="border border-stone-200 rounded-xl overflow-x-auto max-h-64 overflow-y-auto">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead className="sticky top-0 bg-stone-50 border-b border-stone-200 text-stone-600">
+                          <tr>
+                            <th className="py-2 px-3 font-semibold whitespace-nowrap">No. Reg</th>
+                            <th className="py-2 px-3 font-semibold">Nama Peserta</th>
+                            <th className="py-2 px-3 font-semibold whitespace-nowrap">Golongan</th>
+                            <th className="py-2 px-3 font-semibold whitespace-nowrap">
+                              ID Pelantikan (Banjar–Saf)
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-stone-100">
+                          {excelResult.matchedRows.map((row) => (
+                            <tr
+                              key={row.participant.id}
+                              className={row.changed ? 'bg-emerald-50/40' : 'opacity-65'}
+                            >
+                              <td className="py-2 px-3 font-mono whitespace-nowrap">
+                                {row.participant.noRegistrasi}
+                              </td>
+                              <td className="py-2 px-3 font-medium text-stone-900">
+                                {row.participant.namaLengkap}
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap">
+                                {row.participant.golongan}
+                              </td>
+                              <td className="py-2 px-3 font-mono whitespace-nowrap">
+                                {row.changed ? (
+                                  <span>
+                                    <span className="text-stone-400 line-through mr-1">
+                                      {row.prevCode || '-'}
+                                    </span>
+                                    <span className="text-emerald-900 font-semibold">
+                                      → {row.nextCode}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="text-stone-500">{row.prevCode || '—'}</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Skipped rows */}
+              {excelResult && excelResult.skippedRows.length > 0 && (
+                <div className="p-3.5 border border-amber-200 bg-amber-50 rounded-xl space-y-1.5 max-h-36 overflow-y-auto">
+                  <div className="font-semibold text-amber-950">
+                    Baris dilewati ({excelResult.skippedRows.length}):
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-amber-900">
+                    {excelResult.skippedRows.map((sr, i) => (
+                      <li key={i}>
+                        Sheet <strong>{sr.sheet}</strong> baris {sr.rowNumber} ({sr.noRegistrasi} ·{' '}
+                        {sr.nama}): {sr.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-stone-200 flex items-center justify-end gap-2 bg-stone-50">
+              <button
+                type="button"
+                disabled={excelApplying}
+                onClick={() => setExcelModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-700 rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                disabled={
+                  excelApplying ||
+                  excelParsing ||
+                  !excelResult ||
+                  excelResult.matchedRows.filter((r) => r.changed).length === 0
+                }
+                onClick={() => void handleApplyExcelImport()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                {excelApplying
+                  ? 'Menyinkronkan...'
+                  : `Terapkan & Sinkronkan Realtime (${excelResult ? excelResult.matchedRows.filter((r) => r.changed).length : 0})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Kwarcab / Super Admin BA Validasi Gudep List Modal */}
+      {baListModalOpen && canAssign && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-stone-200 rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-stone-200 flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-stone-900">
+                  Daftar BA Validasi Data Peserta (Gudep)
+                </h2>
+                <p className="text-xs text-stone-600 mt-0.5">
+                  Gugus Depan yang telah mencetak &amp; mengesahkan Berita Acara Validasi online.
+                  Admin dapat mencetak arsip atau membuka kembali kunci edit jika diperlukan revisi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBaListModalOpen(false)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-900 hover:bg-stone-100 cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto text-xs space-y-3">
+              {gudepValidations.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-stone-300 rounded-xl text-stone-500">
+                  Belum ada Gugus Depan yang mengesahkan &amp; mencetak BA Validasi Data Peserta.
+                </div>
+              ) : (
+                <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl overflow-hidden">
+                  {gudepValidations.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white hover:bg-stone-50/70"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-bold text-stone-900">
+                          {rec.namaPangkalan || 'Gudep'} (Gudep {rec.gudepNomor || '-'})
+                        </div>
+                        <div className="text-[11px] text-stone-600">
+                          Kwarran {rec.kwarran || '-'} ·{' '}
+                          <span className="font-mono">{rec.nomorBa}</span> · {rec.participantCount}{' '}
+                          peserta
+                        </div>
+                        <div className="text-[10.5px] text-stone-400">
+                          Disahkan oleh {rec.printedByName} pada{' '}
+                          {new Date(rec.printedAt).toLocaleString('id-ID', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {onOpenBaValidasi && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBaListModalOpen(false);
+                              onOpenBaValidasi(rec);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-stone-800 hover:bg-stone-100 cursor-pointer font-medium"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Lihat / Cetak
+                          </button>
+                        )}
+                        {onUnlockGudepValidation && (
+                          <button
+                            type="button"
+                            disabled={unlockingBaId === rec.id}
+                            onClick={() => {
+                              setUnlockingBaId(rec.id);
+                              void onUnlockGudepValidation(rec).finally(() =>
+                                setUnlockingBaId(null)
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100 cursor-pointer font-medium disabled:opacity-50"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            {unlockingBaId === rec.id ? 'Membuka...' : 'Buka Kunci'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-stone-200 bg-stone-50 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setBaListModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-700 rounded-xl cursor-pointer hover:bg-stone-100"
+              >
+                Tutup
               </button>
             </div>
           </div>

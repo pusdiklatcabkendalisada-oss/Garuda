@@ -19,7 +19,8 @@ export type SyncSliceKey =
   | 'duplicateReports'
   | 'auditLogs'
   | 'interviewTemplates'
-  | 'appSettings';
+  | 'appSettings'
+  | 'gudepValidations';
 
 export interface RealtimeSyncEnvelope<T = unknown> {
   type: 'sigaruda:slice-update';
@@ -47,6 +48,7 @@ const STORAGE_KEY_TO_SLICE: Record<string, SyncSliceKey> = {
   sigaruda_bjn_audit_v1: 'auditLogs',
   sigaruda_bjn_interview_templates_v1: 'interviewTemplates',
   sigaruda_bjn_app_settings_v1: 'appSettings',
+  sigaruda_bjn_gudep_validations_v1: 'gudepValidations',
 };
 
 let sharedChannel: BroadcastChannel | null = null;

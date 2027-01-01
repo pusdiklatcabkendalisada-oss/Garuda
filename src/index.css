@@ -44,9 +44,16 @@
     margin: 10mm;
   }
 
+  @page id-card-a4 {
+    size: A4 portrait;
+    margin: 5mm;
+  }
+
   body {
     background: #ffffff !important;
     color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .no-print {
@@ -56,13 +63,73 @@
   .print-area {
     display: block !important;
     margin: 0 auto !important;
+    padding: 0 !important;
+    border: none !important;
+    background: #ffffff !important;
     box-shadow: none !important;
     border-radius: 0 !important;
+    overflow: visible !important;
   }
 
   .print-area-clean {
     border: 1px solid #d6d3d1 !important;
     box-shadow: none !important;
     page-break-inside: avoid;
+  }
+
+  .id-card-print-root {
+    page: id-card-a4;
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .id-card-a4-sheet {
+    width: 200mm !important;
+    height: 287mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    grid-template-rows: repeat(3, minmax(0, 1fr)) !important;
+    gap: 2mm !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .id-card-a4-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .id-card-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-ba-validasi * {
+    visibility: hidden !important;
+  }
+
+  body.printing-ba-validasi .ba-validasi-print-root,
+  body.printing-ba-validasi .ba-validasi-print-root * {
+    visibility: visible !important;
+  }
+
+  body.printing-ba-validasi .ba-validasi-print-root {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
   }
 }

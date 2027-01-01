@@ -1,4 +1,11 @@
-import type { BatchStatus, SelectionBatch } from '../types';
+import type { BatchStatus, Golongan, SelectionBatch } from '../types';
+
+export const GOLONGAN_REG_CODE: Record<Golongan, string> = {
+  Siaga: 'S',
+  Penggalang: 'G',
+  Penegak: 'T',
+  Pandega: 'D',
+};
 
 export function buildBatchId(tahun: number, batchNumber: 1 | 2): string {
   return `batch-${tahun}-${batchNumber}`;
@@ -8,8 +15,74 @@ export function buildBatchCode(tahun: number, batchNumber: 1 | 2): string {
   return `${tahun}-B${batchNumber}`;
 }
 
-export function buildBatchRegNo(tahun: number, batchNumber: 1 | 2, seq: number): string {
-  return `GRD-${tahun}-B${batchNumber}-${String(seq).padStart(4, '0')}`;
+export function buildBatchRegNo(
+  tahun: number,
+  batchNumber: 1 | 2,
+  seq: number,
+  golongan?: Golongan
+): string {
+  const yy = String(tahun).slice(-2);
+  if (golongan) {
+    const code = GOLONGAN_REG_CODE[golongan];
+    return `GRD.${yy}-B${batchNumber}.${code}-${String(Math.max(1, seq)).padStart(3, '0')}`;
+  }
+  return `GRD.${yy}-B${batchNumber}.${String(Math.max(1, seq)).padStart(4, '0')}`;
+}
+
+export function buildYearGolonganRegNo(
+  tahun: number,
+  golongan: Golongan,
+  seq: number
+): string {
+  const yy = String(tahun).slice(-2);
+  const code = GOLONGAN_REG_CODE[golongan];
+  return `GRD.${yy}.${code}-${String(Math.max(1, seq)).padStart(3, '0')}`;
+}
+
+/**
+ * Menghitung nomor urut registrasi berikutnya (mulai dari 1) khusus untuk satu golongan
+ * dalam batch/tahun aktif agar setiap golongan memiliki urutan sendiri (S-001, G-001, T-001, D-001),
+ * misalnya GRD.27-B1.S-001.
+ */
+export function getNextRegSeqForGolongan(
+  existing: Array<{
+    golongan: Golongan;
+    noRegistrasi: string;
+    batchId?: string;
+    batchCode?: string;
+    tahunSeleksi?: number;
+  }>,
+  golongan: Golongan,
+  tahun: number,
+  batchId?: string | null,
+  batchCode?: string | null
+): number {
+  const code = GOLONGAN_REG_CODE[golongan];
+  const yy = String(tahun).slice(-2);
+  const sameScope = existing.filter((item) => {
+    if (item.golongan !== golongan) return false;
+    if (batchId && item.batchId) return item.batchId === batchId;
+    if (batchCode && item.batchCode) return item.batchCode === batchCode;
+    if (typeof item.tahunSeleksi === 'number') return item.tahunSeleksi === tahun;
+    return (
+      item.noRegistrasi.includes(`.${yy}-`) ||
+      item.noRegistrasi.includes(`.${yy}.`) ||
+      item.noRegistrasi.includes(`-${tahun}-`) ||
+      (!item.batchId && !item.tahunSeleksi)
+    );
+  });
+
+  const codePattern = new RegExp(`[.-]${code}-(\\d+)$`, 'i');
+  let maxSeq = 0;
+  for (const item of sameScope) {
+    const m = item.noRegistrasi.match(codePattern);
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  if (maxSeq > 0) return maxSeq + 1;
+  return sameScope.length + 1;
 }
 
 export function getBatchStatusLabel(status: BatchStatus): string {

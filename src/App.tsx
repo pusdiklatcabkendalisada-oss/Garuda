@@ -22,12 +22,18 @@ import {
 import { AccountsView } from './components/AccountsView';
 import { AppSettingsView } from './components/AppSettingsView';
 import { AssessmentDrawer } from './components/AssessmentDrawer';
+import { BaValidasiModal } from './components/BaValidasiModal';
 import { BatchDatabaseView } from './components/BatchDatabaseView';
 import { DashboardView } from './components/DashboardView';
 import { DocumentsView, type DocType } from './components/DocumentsView';
+import {
+  EditParticipantModal,
+  type GudepBiodataPatch,
+} from './components/EditParticipantModal';
 import { KwarranRecapView } from './components/KwarranRecapView';
 import { LoginView } from './components/LoginView';
 import { MasterDatabaseView } from './components/MasterDatabaseView';
+import { ParticipantReceiptModal } from './components/ParticipantReceiptModal';
 import { ParticipantsView } from './components/ParticipantsView';
 import { RegisterModal } from './components/RegisterModal';
 import { ScenarioView } from './components/ScenarioView';
@@ -65,9 +71,11 @@ import {
   auth,
   claimStaffInviteForCurrentUser,
   clearAllDataInFirestore,
+  createGudepBaValidasiInFirestore,
   createStaffInviteInFirestore,
   deleteBatchFromFirestore,
   deleteDuplicateReportFromFirestore,
+  deleteGudepBaValidasiInFirestore,
   deleteMasterFromFirestore,
   deleteParticipantFromFirestore,
   deleteParticipationFromFirestore,
@@ -83,12 +91,16 @@ import {
   pushDuplicateReportToFirestore,
   pushMasterToFirestore,
   pushParticipantAssessmentToFirestore,
+  pushParticipantGudepBiodataPatch,
+  pushParticipantRegAndSeatPatch,
   pushParticipantToFirestore,
+  pushParticipationRegAndSeatPatch,
   pushParticipationStatusToFirestore,
   pushParticipationToFirestore,
   registerParticipantOrderedInFirestore,
   resendFirebaseVerificationEmail,
   signOutFirebase,
+  subscribePublicAppSettings,
   subscribeToRealtimeFirestore,
   updateUserProfileInFirestore,
 } from './lib/firebase';
@@ -114,6 +126,7 @@ import type {
   GarudaParticipation,
   Gender,
   Golongan,
+  GudepBaValidasiRecord,
   NavTab,
   Participant,
   ParticipantStatus,
@@ -137,6 +150,7 @@ const STORAGE_KEY_AUDIT = 'sigaruda_bjn_audit_v1';
 const STORAGE_KEY_BATCHES = 'sigaruda_bjn_batches_v1';
 const STORAGE_KEY_INTERVIEW_TEMPLATES = 'sigaruda_bjn_interview_templates_v1';
 const STORAGE_KEY_APP_SETTINGS = 'sigaruda_bjn_app_settings_v1';
+const STORAGE_KEY_GUDEP_VALIDATIONS = 'sigaruda_bjn_gudep_validations_v1';
 const STORAGE_KEY_CLEAR_REV = 'sigaruda_bjn_clear_rev_v1';
 const STORAGE_KEY_LAST_ACTIVITY = 'sigaruda_bjn_last_activity_v1';
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 menit tidak ada aktivitas
@@ -283,6 +297,24 @@ export default function App() {
       return DEFAULT_APP_SETTINGS;
     }
   });
+
+  const [gudepValidations, setGudepValidations] = useState<GudepBaValidasiRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_GUDEP_VALIDATIONS);
+      return saved ? (JSON.parse(saved) as GudepBaValidasiRecord[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [editingGudepParticipant, setEditingGudepParticipant] = useState<Participant | null>(null);
+  const [baValidasiModalState, setBaValidasiModalState] = useState<{
+    open: boolean;
+    record: GudepBaValidasiRecord | null;
+  }>({ open: false, record: null });
+  const [receiptModalState, setReceiptModalState] = useState<{
+    participant: Participant;
+    justRegistered: boolean;
+  } | null>(null);
 
   const [loginPageMode, setLoginPageMode] = useState<'login' | 'register_gudep'>('login');
   const [registerOpen, setRegisterOpen] = useState(false);
@@ -494,9 +526,29 @@ export default function App() {
           setAppSettings({ ...DEFAULT_APP_SETTINGS, ...(payload as Partial<AppSettings>) });
           notifyRemoteUpdate('Pengaturan identitas & logo aplikasi diperbarui.');
           break;
+        case 'gudepValidations':
+          setGudepValidations(payload as GudepBaValidasiRecord[]);
+          notifyRemoteUpdate('Status BA Validasi Gudep diperbarui secara realtime.');
+          break;
       }
     });
     return () => unsubscribe();
+  }, []);
+
+  // 0) Realtime public branding listener (works on Login screen & all accounts/devices)
+  useEffect(() => {
+    const unsubPublicSettings = subscribePublicAppSettings((remote, hasPendingWrites, fromCache) => {
+      if (hasPendingWrites || fromCache) return;
+      setAppSettings((prev) => {
+        const merged: AppSettings = { ...DEFAULT_APP_SETTINGS, ...remote };
+        if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
+        if (auth.currentUser) {
+          notifyRemoteUpdate('Pengaturan aplikasi disinkronkan dari Cloud Firestore.');
+        }
+        return merged;
+      });
+    });
+    return () => unsubPublicSettings();
   }, []);
 
   // 1) Track Firebase Auth state & restore profile / claim staff Gmail invites
@@ -663,18 +715,15 @@ export default function App() {
           setRegistrationLock((prev) => {
             if (JSON.stringify(prev) === JSON.stringify(remote)) return prev;
             skipFirestorePushRef.current.add('registrationLock');
-            notifyRemoteUpdate('Status pendaftaran disinkronkan dari Cloud Firestore.');
+            notifyRemoteUpdate('Status pendaftaran & masa validasi disinkronkan dari Cloud Firestore.');
             return remote;
           });
         },
-        onAppSettingsSnapshot: (remote, fromCache) => {
-          if (fromCache) return;
-          setAppSettings((prev) => {
-            const merged = { ...prev, ...remote };
-            if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
-            skipFirestorePushRef.current.add('appSettings');
-            notifyRemoteUpdate('Pengaturan aplikasi disinkronkan dari Cloud Firestore.');
-            return merged;
+        onGudepValidationsSnapshot: (remote, hasPendingWrites, fromCache) => {
+          if (hasPendingWrites || fromCache) return;
+          setGudepValidations((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(remote)) return prev;
+            return remote;
           });
         },
         onBatchesSnapshot: (remote, hasPendingWrites, fromCache) => {
@@ -902,16 +951,12 @@ export default function App() {
   }, [interviewTemplates]);
 
   useEffect(() => {
+    persistAndBroadcast(STORAGE_KEY_GUDEP_VALIDATIONS, 'gudepValidations', gudepValidations);
+  }, [gudepValidations]);
+
+  useEffect(() => {
     persistAndBroadcast(STORAGE_KEY_APP_SETTINGS, 'appSettings', appSettings);
     document.title = `${appSettings.appName} — ${appSettings.organizationName}`;
-    if (!isMountedRef.current) return;
-    if (skipFirestorePushRef.current.delete('appSettings')) return;
-    if (!auth.currentUser) return;
-    if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
-    void pushAppConfigToFirestore(
-      'appSettings',
-      appSettings as unknown as Record<string, unknown>
-    );
   }, [appSettings]);
 
   useEffect(() => {
@@ -960,7 +1005,11 @@ export default function App() {
     if (skipFirestorePushRef.current.delete('stages')) return;
     if (!auth.currentUser) return;
     if (role !== 'super_admin' && role !== 'admin_kwarcab') return;
-    void pushAppConfigToFirestore('stages', { items: stages });
+    void pushAppConfigToFirestore('stages', { items: stages }).catch((err) => {
+      setToast(
+        `Gagal menyinkronkan jadwal tahapan: ${err instanceof Error ? err.message : 'izin ditolak'}`
+      );
+    });
   }, [stages]);
 
   useEffect(() => {
@@ -972,7 +1021,13 @@ export default function App() {
     void pushAppConfigToFirestore(
       'registrationLock',
       registrationLock as unknown as Record<string, unknown>
-    );
+    ).catch((err) => {
+      setToast(
+        `Gagal menyinkronkan status pendaftaran: ${
+          err instanceof Error ? err.message : 'izin ditolak'
+        }`
+      );
+    });
   }, [registrationLock]);
 
   useEffect(() => {
@@ -1505,6 +1560,7 @@ export default function App() {
   function handleToggleRegistrationClosed() {
     const nextClosed = !registrationLock.registrationClosed;
     setRegistrationLock({
+      ...registrationLock,
       registrationClosed: nextClosed,
       dataFinalized: nextClosed ? registrationLock.dataFinalized : false,
       closedAt: nextClosed ? new Date().toISOString().slice(0, 10) : undefined,
@@ -1532,8 +1588,34 @@ export default function App() {
     );
     setToast(
       nextClosed
-        ? 'Pendaftaran peserta resmi ditutup. Selanjutnya lakukan Finalisasi Data Peserta.'
+        ? 'Pendaftaran peserta resmi ditutup. Selanjutnya atur Masa Validasi dan Finalisasi Data.'
         : 'Pendaftaran peserta dibuka kembali. Status finalisasi data otomatis dibatalkan.'
+    );
+  }
+
+  function handleToggleValidationClosed() {
+    const nextValidationClosed = !Boolean(registrationLock.validationClosed);
+    setRegistrationLock((prev) => ({
+      ...prev,
+      validationClosed: nextValidationClosed,
+      validationClosedAt: nextValidationClosed ? new Date().toISOString() : undefined,
+      validationClosedBy: nextValidationClosed
+        ? currentUser?.nama || 'Admin Kwarcab'
+        : undefined,
+    }));
+    appendAuditLog(
+      nextValidationClosed ? 'CLOSE_VALIDATION_WINDOW' : 'REOPEN_VALIDATION_WINDOW',
+      'system',
+      'registration-lock',
+      nextValidationClosed
+        ? 'Menutup Masa Validasi sehingga Edit Data Peserta pada akun Gudep terkunci.'
+        : 'Membuka kembali Masa Validasi sehingga akun Gudep (yang belum cetak BA) dapat mengedit data.',
+      activeBatch?.tahun
+    );
+    setToast(
+      nextValidationClosed
+        ? 'Masa Validasi resmi ditutup. Fitur Edit Data Peserta pada akun Gudep kini terkunci.'
+        : 'Masa Validasi dibuka kembali untuk akun Gudep yang belum mencetak BA Validasi.'
     );
   }
 
@@ -1564,9 +1646,151 @@ export default function App() {
     }
     setToast(
       nextFinal
-        ? 'Data peserta dinyatakan final. Tombol Bagi Acak Penilai Admin kini aktif.'
+        ? 'Data peserta dinyatakan final. Tombol Bagi Acak Penilai Admin aktif & edit Gudep terkunci.'
         : 'Finalisasi data dibatalkan. Generate pembagian tugas dikunci kembali.'
     );
+  }
+
+  const ownGudepBaValidasi =
+    currentUser && fbAuthUid
+      ? gudepValidations.find(
+          (v) => v.ownerUid === fbAuthUid || v.id === fbAuthUid || v.accountId === currentUser.id
+        ) || null
+      : currentUser
+        ? gudepValidations.find((v) => v.accountId === currentUser.id) || null
+        : null;
+
+  async function handleSaveGudepBiodata(
+    participantId: string,
+    patch: GudepBiodataPatch
+  ): Promise<void> {
+    if (!currentUser || currentUser.role !== 'gudep') {
+      const msg = 'Menu Edit Data ini khusus untuk akun Gugus Depan.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    if (registrationLock.validationClosed) {
+      const msg = 'Edit data peserta terkunci karena Masa Validasi sudah ditutup Admin Kwarcab.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    if (registrationLock.dataFinalized) {
+      const msg = 'Edit data peserta terkunci karena Finalisasi Data Peserta sudah diaktifkan.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    if (ownGudepBaValidasi?.locked) {
+      const msg = 'Edit data peserta terkunci karena BA Validasi sudah dicetak/disahkan.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    const prevP = participantsRef.current.find((p) => p.id === participantId);
+    if (!prevP) {
+      throw new Error('Data peserta tidak ditemukan.');
+    }
+
+    await pushParticipantGudepBiodataPatch(participantId, patch);
+
+    const updated: Participant = { ...prevP, ...patch };
+    inFlightUpdateIdsRef.current.participants.add(participantId);
+    prevDocsForFirestoreRef.current.participants.set(participantId, JSON.stringify(updated));
+    lastRemoteDocsRef.current.participants.set(participantId, JSON.stringify(updated));
+    setParticipants((prev) => prev.map((p) => (p.id === participantId ? updated : p)));
+    setSelectedParticipant((prev) => (prev && prev.id === participantId ? updated : prev));
+    setTimeout(() => {
+      inFlightUpdateIdsRef.current.participants.delete(participantId);
+    }, 300);
+
+    appendAuditLog(
+      'GUDEP_EDIT_PARTICIPANT',
+      'garudaParticipation',
+      participantId,
+      `Memperbarui biodata peserta ${updated.namaLengkap} (${updated.noRegistrasi}).`,
+      activeBatch?.tahun
+    );
+    setToast(`Perubahan data ${updated.namaLengkap} tersimpan & tersinkron realtime.`);
+  }
+
+  async function handleSealGudepBaValidasi(): Promise<GudepBaValidasiRecord> {
+    if (!currentUser || currentUser.role !== 'gudep') {
+      throw new Error('Hanya akun Gudep yang dapat mengesahkan BA Validasi.');
+    }
+    if (!auth.currentUser) {
+      throw new Error(
+        'Akun Google/Firebase belum terhubung. Masuk ulang untuk mengirim & mencetak BA Validasi.'
+      );
+    }
+    const uid = auth.currentUser.uid;
+    const kwarranName = currentUser.kwarran || scopedParticipants[0]?.kwarran || 'BOJONEGORO';
+    const gudepNo = currentUser.gudepNomor || scopedParticipants[0]?.gudepNomor || '00.000';
+    const pangkalanName =
+      currentUser.namaPangkalan || scopedParticipants[0]?.namaPangkalan || currentUser.nama;
+    const batchLabel = activeBatch?.batchCode || `${new Date().getFullYear()}`;
+    const kwarranSlug = kwarranName.toUpperCase().replace(/[^A-Z0-9]+/g, '');
+    const gudepSlug = gudepNo.toUpperCase().replace(/[^A-Z0-9.]+/g, '');
+    const nomorBa = `BA-VAL/${batchLabel}/${kwarranSlug}-${gudepSlug}`;
+
+    const record: GudepBaValidasiRecord = {
+      id: uid,
+      ownerUid: uid,
+      accountId: currentUser.id,
+      ...(activeBatch?.batchCode ? { batchCode: activeBatch.batchCode } : {}),
+      kwarran: kwarranName,
+      gudepNomor: gudepNo,
+      namaPangkalan: pangkalanName,
+      nomorBa,
+      locked: true,
+      printedByName: currentUser.nama,
+      printedAt: new Date().toISOString(),
+      participantCount: scopedParticipants.length,
+      participantIds: scopedParticipants.map((p) => p.id),
+      participantsSnapshot: scopedParticipants.map((p) => ({
+        noRegistrasi: p.noRegistrasi,
+        namaLengkap: p.namaLengkap,
+        gender: p.gender,
+        golongan: p.golongan,
+        ntaKta: p.ntaKta,
+        tempatLahir: p.tempatLahir,
+        tanggalLahir: p.tanggalLahir,
+        namaPembina: p.namaPembina,
+        noHpPembina: p.noHpPembina,
+      })),
+    };
+
+    const saved = await createGudepBaValidasiInFirestore(record);
+    setGudepValidations((prev) => {
+      const rest = prev.filter((item) => item.id !== saved.id);
+      return [saved, ...rest];
+    });
+    appendAuditLog(
+      'SEAL_GUDEP_BA_VALIDASI',
+      'system',
+      saved.id,
+      `Gudep ${saved.namaPangkalan} (${saved.gudepNomor}) mengesahkan & mencetak ${saved.nomorBa} (${saved.participantCount} peserta).`,
+      activeBatch?.tahun
+    );
+    setToast(
+      `BA Validasi ${saved.nomorBa} disahkan & dikirim online. Edit Data Peserta kini terkunci.`
+    );
+    return saved;
+  }
+
+  async function handleUnlockGudepValidation(record: GudepBaValidasiRecord): Promise<void> {
+    if (!currentUser || (currentUser.role !== 'admin_kwarcab' && currentUser.role !== 'super_admin')) {
+      const msg = 'Hanya Admin Kwarcab atau Super Admin yang dapat membuka kunci BA Validasi.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    await deleteGudepBaValidasiInFirestore(record.id);
+    setGudepValidations((prev) => prev.filter((item) => item.id !== record.id));
+    appendAuditLog(
+      'UNLOCK_GUDEP_BA_VALIDASI',
+      'system',
+      record.id,
+      `Membuka kembali kunci Edit Data Peserta untuk ${record.namaPangkalan} (${record.gudepNomor}).`,
+      activeBatch?.tahun
+    );
+    setToast(`Kunci BA Validasi untuk ${record.namaPangkalan} berhasil dibuka kembali.`);
   }
 
   function appendAuditLog(
@@ -1702,6 +1926,9 @@ export default function App() {
       batchYear
     );
     setRegisterOpen(false);
+    if (currentUser?.role === 'gudep') {
+      setReceiptModalState({ participant: enrichedParticipant, justRegistered: true });
+    }
     setToast(
       uploadItems.length > 0
         ? `Peserta ${newP.namaLengkap} terdaftar. Mengunggah ${uploadItems.length} berkas ke server...`
@@ -1971,6 +2198,251 @@ export default function App() {
     }
   }
 
+  async function handleUpdateParticipantAdminFields(
+    participantId: string,
+    patch: { sesiPelantikan?: string }
+  ): Promise<void> {
+    if (!currentUser || (currentUser.role !== 'admin_kwarcab' && currentUser.role !== 'super_admin')) {
+      const msg = 'Hanya Admin Kwarcab atau Super Admin yang dapat mengubah ID Pelantikan (Banjar–Saf).';
+      setToast(`Akses ditolak: ${msg}`);
+      throw new Error(msg);
+    }
+    const prevP = participantsRef.current.find((p) => p.id === participantId);
+    if (!prevP) return;
+    if (typeof patch.sesiPelantikan !== 'string') return;
+    const rawCode = patch.sesiPelantikan.trim().slice(0, 64);
+    const normalizedCode = /^\d{1,3}\s*[-]?\s*[A-Z]$/i.test(rawCode)
+      ? rawCode.replace(/\s+/g, '').toUpperCase()
+      : rawCode;
+    const cleanPatch: { sesiPelantikan: string; nomorIdPelantikan: string } = {
+      sesiPelantikan: normalizedCode,
+      nomorIdPelantikan: normalizedCode,
+    };
+
+    const updated: Participant = { ...prevP, ...cleanPatch };
+    const matchedGps = garudaParticipationsRef.current.filter(
+      (gp) =>
+        gp.isArchivedPeriod === false &&
+        (gp.sourceParticipantId === prevP.id || gp.noRegistrasi === prevP.noRegistrasi)
+    );
+    const nowIso = new Date().toISOString();
+    const updatedGps = matchedGps.map((gp) => ({
+      ...gp,
+      sesiPelantikan: cleanPatch.sesiPelantikan,
+      nomorIdPelantikan: cleanPatch.nomorIdPelantikan,
+      updatedAt: nowIso,
+    }));
+    const updatedGpMap = new Map(updatedGps.map((gp) => [gp.id, gp]));
+
+    inFlightUpdateIdsRef.current.participants.add(participantId);
+    prevDocsForFirestoreRef.current.participants.set(participantId, JSON.stringify(updated));
+    for (const gp of updatedGps) {
+      inFlightUpdateIdsRef.current.participations.add(gp.id);
+      prevDocsForFirestoreRef.current.garudaParticipations.set(gp.id, JSON.stringify(gp));
+    }
+    setParticipants((prev) => prev.map((p) => (p.id === participantId ? updated : p)));
+    setSelectedParticipant((prev) => (prev && prev.id === participantId ? updated : prev));
+    if (updatedGps.length > 0) {
+      setGarudaParticipations((prev) => prev.map((gp) => updatedGpMap.get(gp.id) || gp));
+    }
+
+    if (!auth.currentUser) {
+      inFlightUpdateIdsRef.current.participants.delete(participantId);
+      for (const gp of updatedGps) inFlightUpdateIdsRef.current.participations.delete(gp.id);
+      setToast('Peringatan: Perubahan hanya tersimpan lokal karena akun Google belum terhubung.');
+      return;
+    }
+
+    try {
+      await pushParticipantRegAndSeatPatch(participantId, cleanPatch);
+      lastRemoteDocsRef.current.participants.set(participantId, JSON.stringify(updated));
+      if (updatedGps.length > 0) {
+        await Promise.all(
+          updatedGps.map((gp) =>
+            pushParticipationRegAndSeatPatch(gp.id, cleanPatch).catch((e) => {
+              console.warn('Secondary participation seat patch skipped:', e);
+            })
+          )
+        );
+      }
+      const fieldLabel = `ID Pelantikan (${cleanPatch.sesiPelantikan || 'dikosongkan'})`;
+      appendAuditLog(
+        'UPDATE_PARTICIPATION',
+        'garudaParticipation',
+        updated.noRegistrasi,
+        `Pembaruan manual ${fieldLabel} untuk ${updated.namaLengkap}.`,
+        activeBatch?.tahun ?? 2026
+      );
+      setToast(`${fieldLabel} untuk ${updated.namaLengkap} tersimpan & tersinkron realtime.`);
+    } catch (err) {
+      // Revert optimistic state on error
+      prevDocsForFirestoreRef.current.participants.set(participantId, JSON.stringify(prevP));
+      setParticipants((prev) => prev.map((p) => (p.id === participantId ? prevP : p)));
+      setSelectedParticipant((prev) => (prev && prev.id === participantId ? prevP : prev));
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      setToast(`Gagal menyimpan perubahan ${prevP.namaLengkap}: ${rawMsg}`);
+      throw err;
+    } finally {
+      inFlightUpdateIdsRef.current.participants.delete(participantId);
+      for (const gp of updatedGps) inFlightUpdateIdsRef.current.participations.delete(gp.id);
+    }
+  }
+
+  async function handleBulkApplyPelantikanNumbers(
+    updates: Array<{
+      participantId: string;
+      sesiPelantikan: string;
+    }>
+  ): Promise<number> {
+    if (!currentUser || (currentUser.role !== 'admin_kwarcab' && currentUser.role !== 'super_admin')) {
+      const msg = 'Hanya Admin Kwarcab atau Super Admin yang dapat mengimpor ID Pelantikan (Banjar–Saf).';
+      setToast(`Akses ditolak: ${msg}`);
+      throw new Error(msg);
+    }
+    if (updates.length === 0) return 0;
+
+    const patchById = new Map<
+      string,
+      { nomorIdPelantikan: string; sesiPelantikan: string }
+    >();
+    const prevById = new Map<string, Participant>();
+    const updatedById = new Map<string, Participant>();
+
+    for (const u of updates) {
+      const prevP = participantsRef.current.find((p) => p.id === u.participantId);
+      if (!prevP) continue;
+      const rawCode = (u.sesiPelantikan || '').trim().slice(0, 64);
+      if (!rawCode) continue;
+      const normalizedCode = /^\d{1,3}\s*[-]?\s*[A-Z]$/i.test(rawCode)
+        ? rawCode.replace(/\s+/g, '').toUpperCase()
+        : rawCode;
+      const cleanPatch = {
+        sesiPelantikan: normalizedCode,
+        nomorIdPelantikan: normalizedCode,
+      };
+      patchById.set(prevP.id, cleanPatch);
+      prevById.set(prevP.id, prevP);
+      updatedById.set(prevP.id, { ...prevP, ...cleanPatch });
+    }
+
+    if (updatedById.size === 0) return 0;
+
+    const nowIso = new Date().toISOString();
+    const gpUpdates: Array<{
+      gp: GarudaParticipation;
+      patch: { nomorIdPelantikan?: string; sesiPelantikan?: string };
+      updatedGp: GarudaParticipation;
+    }> = [];
+    for (const gp of garudaParticipationsRef.current) {
+      if (gp.isArchivedPeriod) continue;
+      const matched = Array.from(prevById.values()).find(
+        (p) => gp.sourceParticipantId === p.id || gp.noRegistrasi === p.noRegistrasi
+      );
+      if (!matched) continue;
+      const patch = patchById.get(matched.id);
+      if (!patch) continue;
+      const updatedGp: GarudaParticipation = {
+        ...gp,
+        ...(patch.nomorIdPelantikan !== undefined
+          ? { nomorIdPelantikan: patch.nomorIdPelantikan }
+          : {}),
+        ...(patch.sesiPelantikan !== undefined ? { sesiPelantikan: patch.sesiPelantikan } : {}),
+        updatedAt: nowIso,
+      };
+      gpUpdates.push({ gp, patch, updatedGp });
+    }
+
+    for (const [id, updated] of updatedById.entries()) {
+      inFlightUpdateIdsRef.current.participants.add(id);
+      prevDocsForFirestoreRef.current.participants.set(id, JSON.stringify(updated));
+    }
+    for (const { gp, updatedGp } of gpUpdates) {
+      inFlightUpdateIdsRef.current.participations.add(gp.id);
+      prevDocsForFirestoreRef.current.garudaParticipations.set(gp.id, JSON.stringify(updatedGp));
+    }
+
+    setParticipants((prev) => prev.map((p) => updatedById.get(p.id) || p));
+    setSelectedParticipant((prev) => (prev ? updatedById.get(prev.id) || prev : prev));
+    if (gpUpdates.length > 0) {
+      const gpMap = new Map(gpUpdates.map((x) => [x.gp.id, x.updatedGp]));
+      setGarudaParticipations((prev) => prev.map((gp) => gpMap.get(gp.id) || gp));
+    }
+
+    const failedIds = new Set<string>();
+    try {
+      if (auth.currentUser) {
+        const entries = Array.from(patchById.entries());
+        const CHUNK_SIZE = 10;
+        for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+          const slice = entries.slice(i, i + CHUNK_SIZE);
+          await Promise.all(
+            slice.map(async ([id, patch]) => {
+              try {
+                await pushParticipantRegAndSeatPatch(id, patch);
+                const upd = updatedById.get(id);
+                if (upd) {
+                  lastRemoteDocsRef.current.participants.set(id, JSON.stringify(upd));
+                }
+              } catch (e) {
+                console.warn('Participant ID Pelantikan patch failed:', id, e);
+                failedIds.add(id);
+              }
+            })
+          );
+        }
+
+        for (let i = 0; i < gpUpdates.length; i += CHUNK_SIZE) {
+          const slice = gpUpdates.slice(i, i + CHUNK_SIZE);
+          await Promise.all(
+            slice.map(({ gp, patch }) =>
+              pushParticipationRegAndSeatPatch(gp.id, patch).catch((e) => {
+                console.warn('Secondary participation ID Pelantikan patch skipped:', e);
+              })
+            )
+          );
+        }
+      }
+
+      if (failedIds.size > 0) {
+        // Revert only failed rows
+        for (const id of failedIds) {
+          const prevP = prevById.get(id);
+          if (prevP) {
+            prevDocsForFirestoreRef.current.participants.set(id, JSON.stringify(prevP));
+          }
+        }
+        setParticipants((prev) =>
+          prev.map((p) => (failedIds.has(p.id) ? prevById.get(p.id) || p : p))
+        );
+        setSelectedParticipant((prev) =>
+          prev && failedIds.has(prev.id) ? prevById.get(prev.id) || prev : prev
+        );
+      }
+
+      const succeededCount = updatedById.size - failedIds.size;
+      appendAuditLog(
+        'UPDATE_PARTICIPATION',
+        'periode',
+        activeBatch?.batchCode || 'aktif',
+        `Impor Excel No. ID Pelantikan berhasil diterapkan ke ${succeededCount} peserta${failedIds.size > 0 ? ` (${failedIds.size} gagal)` : ''}.`,
+        activeBatch?.tahun ?? 2026
+      );
+      if (failedIds.size > 0) {
+        setToast(
+          `${succeededCount} peserta tersinkron realtime, ${failedIds.size} gagal disimpan ke server.`
+        );
+      } else {
+        setToast(
+          `${succeededCount} No. ID Pelantikan berhasil diimpor & tersinkron realtime ke semua akun.`
+        );
+      }
+      return succeededCount;
+    } finally {
+      for (const id of updatedById.keys()) inFlightUpdateIdsRef.current.participants.delete(id);
+      for (const { gp } of gpUpdates) inFlightUpdateIdsRef.current.participations.delete(gp.id);
+    }
+  }
+
   function handleApplyInterviewImports(golongan: Golongan, rows: ParsedInterviewRow[]) {
     if (rows.length === 0) return;
     if (!currentUser || !canRoleScoreInterviewGolongan(currentUser.role, golongan)) {
@@ -2073,10 +2545,30 @@ export default function App() {
     setToast(`Template golongan ${golongan} dikembalikan ke format Standar SOP.`);
   }
 
-  function handleSaveAppSettings(next: AppSettings) {
+  async function handleSaveAppSettings(next: AppSettings): Promise<void> {
     if (!currentUser || currentUser.role !== 'super_admin') {
-      setToast('Hanya Super Admin yang dapat mengubah pengaturan aplikasi.');
-      return;
+      const msg = 'Hanya Super Admin yang dapat mengubah pengaturan aplikasi.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    if (!auth.currentUser) {
+      const msg =
+        'Akun Google/Firebase belum terhubung. Masuk ulang sebagai Super Admin untuk menyinkronkan ke semua akun.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    try {
+      await pushAppConfigToFirestore(
+        'appSettings',
+        next as unknown as Record<string, unknown>
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan pengaturan aplikasi ke Cloud Firestore.';
+      setToast(msg);
+      throw err;
     }
     setAppSettings(next);
     appendAuditLog(
@@ -2086,11 +2578,34 @@ export default function App() {
       `Memperbarui identitas aplikasi: "${next.appName}" — "${next.organizationName}".`,
       2026
     );
-    setToast('Pengaturan aplikasi berhasil disimpan.');
+    setToast('Pengaturan aplikasi tersimpan & tersinkron realtime ke semua akun.');
   }
 
-  function handleResetAppSettings() {
-    if (!currentUser || currentUser.role !== 'super_admin') return;
+  async function handleResetAppSettings(): Promise<void> {
+    if (!currentUser || currentUser.role !== 'super_admin') {
+      const msg = 'Hanya Super Admin yang dapat mereset pengaturan aplikasi.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    if (!auth.currentUser) {
+      const msg =
+        'Akun Google/Firebase belum terhubung. Masuk ulang sebagai Super Admin untuk mereset di semua akun.';
+      setToast(msg);
+      throw new Error(msg);
+    }
+    try {
+      await pushAppConfigToFirestore(
+        'appSettings',
+        DEFAULT_APP_SETTINGS as unknown as Record<string, unknown>
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal mereset pengaturan aplikasi di Cloud Firestore.';
+      setToast(msg);
+      throw err;
+    }
     setAppSettings(DEFAULT_APP_SETTINGS);
     appendAuditLog(
       'RESET_APP_SETTINGS',
@@ -2099,7 +2614,7 @@ export default function App() {
       'Mengembalikan nama aplikasi, logo, banner, dan gambar pendukung ke bawaan.',
       2026
     );
-    setToast('Pengaturan aplikasi dikembalikan ke bawaan.');
+    setToast('Pengaturan aplikasi dikembalikan ke bawaan & tersinkron ke semua akun.');
   }
 
   function handleAssignAssessor(
@@ -2901,7 +3416,7 @@ export default function App() {
     role === 'gudep'
       ? ['beranda', 'peserta', 'dokumen', 'sop']
       : role === 'pelatih_pusdik'
-        ? ['beranda', 'peserta', 'sop', 'database']
+        ? ['beranda', 'peserta', 'sop', 'jadwal']
         : role === 'kwarran'
           ? ['beranda', 'peserta', 'rekap', 'sop']
           : ['beranda', 'peserta', 'rekap', 'database'];
@@ -3272,12 +3787,29 @@ export default function App() {
               onPrintDocument={handlePrintDocument}
               onAssignAssessor={handleAssignAssessor}
               onToggleRegistrationClosed={handleToggleRegistrationClosed}
+              onToggleValidationClosed={handleToggleValidationClosed}
               onToggleDataFinalized={handleToggleDataFinalized}
               onDistributeAdminRandom={handleDistributeAdminRandom}
+              onUpdateParticipantAdminFields={handleUpdateParticipantAdminFields}
+              onBulkApplyPelantikanNumbers={handleBulkApplyPelantikanNumbers}
+              onEditParticipant={(p) => setEditingGudepParticipant(p)}
+              onOpenBaValidasi={(record) =>
+                setBaValidasiModalState({ open: true, record: record || null })
+              }
+              onOpenReceiptPdf={(p) =>
+                setReceiptModalState({ participant: p, justRegistered: false })
+              }
+              ownGudepBaValidasi={ownGudepBaValidasi}
+              gudepValidations={gudepValidations}
+              onUnlockGudepValidation={handleUnlockGudepValidation}
+              activeBatchCodeLabel={activeBatch?.batchCode}
             />
           )}
 
-          {activeTab === 'database' && role !== 'gudep' && role !== 'kwarran' && (
+          {activeTab === 'database' &&
+            role !== 'gudep' &&
+            role !== 'kwarran' &&
+            role !== 'pelatih_pusdik' && (
             <MasterDatabaseView
               currentUser={currentUser}
               masters={scopedMasterDb.masters}
@@ -3391,6 +3923,7 @@ export default function App() {
           activeBatch={activeBatch}
           defaultKwarran={effectiveKwarran}
           nextSequenceNumber={activeBatchParticipants.length + 1}
+          existingParticipants={activeBatchParticipants}
           garudaMasters={garudaMasters}
           onClose={() => setRegisterOpen(false)}
           onCreate={handleCreateParticipant}
@@ -3411,6 +3944,78 @@ export default function App() {
           }}
           onUpdate={handleUpdateParticipant}
           onPrintDocument={handlePrintDocument}
+        />
+      )}
+
+      {/* Gudep Edit Participant Biodata Modal */}
+      {editingGudepParticipant && role === 'gudep' && (
+        <EditParticipantModal
+          participant={editingGudepParticipant}
+          pelantikanDate={pelantikanDate}
+          onClose={() => setEditingGudepParticipant(null)}
+          onSave={handleSaveGudepBiodata}
+        />
+      )}
+
+      {/* BA Validasi Data Peserta Modal (Gudep & Admin Kwarcab) */}
+      {baValidasiModalState.open && (
+        <BaValidasiModal
+          existingRecord={baValidasiModalState.record}
+          previewMeta={
+            role === 'gudep'
+              ? {
+                  nomorBa: `BA-VAL/${activeBatch?.batchCode || new Date().getFullYear()}/${(
+                    currentUser.kwarran ||
+                    scopedParticipants[0]?.kwarran ||
+                    'BOJONEGORO'
+                  )
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]+/g, '')}-${(
+                    currentUser.gudepNomor ||
+                    scopedParticipants[0]?.gudepNomor ||
+                    '00.000'
+                  )
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9.]+/g, '')}`,
+                  batchCode: activeBatch?.batchCode,
+                  kwarran: currentUser.kwarran || scopedParticipants[0]?.kwarran || 'Bojonegoro',
+                  gudepNomor: currentUser.gudepNomor || scopedParticipants[0]?.gudepNomor || '-',
+                  namaPangkalan:
+                    currentUser.namaPangkalan ||
+                    scopedParticipants[0]?.namaPangkalan ||
+                    currentUser.nama,
+                  printedByName: currentUser.nama,
+                  participants: scopedParticipants,
+                }
+              : undefined
+          }
+          appSettings={appSettings}
+          isAdminViewing={role === 'admin_kwarcab' || role === 'super_admin'}
+          onConfirmSealAndLock={role === 'gudep' ? handleSealGudepBaValidasi : undefined}
+          onUnlockByAdmin={
+            role === 'admin_kwarcab' || role === 'super_admin'
+              ? handleUnlockGudepValidation
+              : undefined
+          }
+          onClose={() => setBaValidasiModalState({ open: false, record: null })}
+        />
+      )}
+
+      {/* Gudep Participant Registration Receipt PDF Modal */}
+      {receiptModalState && (
+        <ParticipantReceiptModal
+          participant={receiptModalState.participant}
+          appSettings={appSettings}
+          justRegistered={receiptModalState.justRegistered}
+          onRegisterAnother={
+            role === 'gudep' && !registrationLock.registrationClosed
+              ? () => {
+                  setReceiptModalState(null);
+                  handleOpenRegister();
+                }
+              : undefined
+          }
+          onClose={() => setReceiptModalState(null)}
         />
       )}
 

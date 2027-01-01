@@ -89,6 +89,8 @@ export function KwarranRecapView({
       return {
         kwarran: kw,
         total: list.length,
+        putra: list.filter((p) => p.gender === 'Putra').length,
+        putri: list.filter((p) => p.gender === 'Putri').length,
         siaga: list.filter((p) => p.golongan === 'Siaga').length,
         penggalang: list.filter((p) => p.golongan === 'Penggalang').length,
         penegak: list.filter((p) => p.golongan === 'Penegak').length,
@@ -147,6 +149,8 @@ export function KwarranRecapView({
   const totals = kwarranRows.reduce(
     (acc, r) => ({
       total: acc.total + r.total,
+      putra: acc.putra + r.putra,
+      putri: acc.putri + r.putri,
       siaga: acc.siaga + r.siaga,
       penggalang: acc.penggalang + r.penggalang,
       penegak: acc.penegak + r.penegak,
@@ -158,6 +162,8 @@ export function KwarranRecapView({
     }),
     {
       total: 0,
+      putra: 0,
+      putri: 0,
       siaga: 0,
       penggalang: 0,
       penegak: 0,
@@ -168,6 +174,18 @@ export function KwarranRecapView({
       dilantik: 0,
     }
   );
+
+  const genderByGolongan = useMemo(() => {
+    return GOLONGAN_ORDER.map((golongan) => {
+      const list = scopedParticipants.filter((p) => p.golongan === golongan);
+      return {
+        golongan,
+        putra: list.filter((p) => p.gender === 'Putra').length,
+        putri: list.filter((p) => p.gender === 'Putri').length,
+        total: list.length,
+      };
+    });
+  }, [scopedParticipants]);
 
   function handleDownloadGolonganForm(golongan: Golongan) {
     const scopeLabel =
@@ -343,6 +361,10 @@ export function KwarranRecapView({
               <div className="text-xl font-bold font-mono tabular-nums text-stone-900 mt-0.5">
                 {authorityParticipants.length}
               </div>
+              <div className="text-[11px] font-mono text-stone-500 mt-0.5 tabular-nums">
+                L: {authorityParticipants.filter((p) => p.gender === 'Putra').length} · P:{' '}
+                {authorityParticipants.filter((p) => p.gender === 'Putri').length}
+              </div>
             </div>
             <div className="p-3.5 bg-white">
               <div className="text-stone-500">Siap Wawancara (Lolos Admin)</div>
@@ -423,6 +445,16 @@ export function KwarranRecapView({
                           <span className="text-stone-500 block">Lulus</span>
                           <span className="font-mono font-bold text-emerald-800">{gPassed}</span>
                         </div>
+                      </div>
+                      <div className="text-[11px] font-mono text-stone-600 tabular-nums">
+                        Putra (L):{' '}
+                        <strong className="text-[#1E4E79]">
+                          {gList.filter((p) => p.gender === 'Putra').length}
+                        </strong>{' '}
+                        · Putri (P):{' '}
+                        <strong className="text-[#9D174D]">
+                          {gList.filter((p) => p.gender === 'Putri').length}
+                        </strong>
                       </div>
 
                       <div className="pt-2 border-t border-stone-100 text-[11px] text-stone-600 leading-snug">
@@ -519,6 +551,7 @@ export function KwarranRecapView({
                       <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-semibold text-stone-600">
                         <th className="py-2 px-3">No. Reg</th>
                         <th className="py-2 px-3">Nama Peserta</th>
+                        <th className="py-2 px-3">L/P</th>
                         <th className="py-2 px-3">Golongan</th>
                         <th className="py-2 px-3 text-right">Butir Terisi</th>
                         <th className="py-2 px-3 text-right">Rata-rata</th>
@@ -534,6 +567,9 @@ export function KwarranRecapView({
                           </td>
                           <td className="py-2 px-3 font-semibold text-stone-900">
                             {row.participant.namaLengkap}
+                          </td>
+                          <td className="py-2 px-3 font-mono font-semibold text-stone-700">
+                            {row.participant.gender === 'Putra' ? 'L' : 'P'}
                           </td>
                           <td className="py-2 px-3">{row.participant.golongan}</td>
                           <td className="py-2 px-3 text-right font-mono tabular-nums">
@@ -762,6 +798,50 @@ export function KwarranRecapView({
         </section>
       )}
 
+      {/* Gender x Golongan Summary Table */}
+      <div className="border border-stone-200 bg-white overflow-x-auto">
+        <div className="px-4 py-3 border-b border-stone-200 bg-stone-50/70">
+          <h2 className="text-xs font-bold text-stone-900">
+            Rekapitulasi Peserta Berdasarkan Golongan & Jenis Kelamin
+          </h2>
+        </div>
+        <table className="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr className="border-b border-stone-200 bg-stone-50 text-stone-700">
+              <th className="py-2.5 px-4 font-semibold">Golongan</th>
+              <th className="py-2.5 px-3 font-semibold text-right text-[#1E4E79]">Putra (L)</th>
+              <th className="py-2.5 px-3 font-semibold text-right text-[#9D174D]">Putri (P)</th>
+              <th className="py-2.5 px-4 font-semibold text-right">Jumlah</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100 font-mono tabular-nums">
+            {genderByGolongan.map((g) => (
+              <tr key={g.golongan} className="hover:bg-stone-50">
+                <td className="py-2.5 px-4 font-sans font-semibold text-stone-900">
+                  <span
+                    className="inline-block w-2 h-2 mr-2 align-middle"
+                    style={{ backgroundColor: SOP_DATA[g.golongan].headerColor }}
+                    aria-hidden="true"
+                  />
+                  {g.golongan}
+                </td>
+                <td className="py-2.5 px-3 text-right text-[#1E4E79] font-semibold">{g.putra}</td>
+                <td className="py-2.5 px-3 text-right text-[#9D174D] font-semibold">{g.putri}</td>
+                <td className="py-2.5 px-4 text-right font-bold text-stone-900">{g.total}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t-2 border-stone-300 bg-stone-50 font-mono tabular-nums font-bold text-stone-900">
+              <td className="py-2.5 px-4 font-sans">Total</td>
+              <td className="py-2.5 px-3 text-right text-[#1E4E79]">{totals.putra}</td>
+              <td className="py-2.5 px-3 text-right text-[#9D174D]">{totals.putri}</td>
+              <td className="py-2.5 px-4 text-right">{totals.total}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
       {/* Recap Matrix Table */}
       <div className="border border-stone-200 bg-white overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
@@ -772,6 +852,8 @@ export function KwarranRecapView({
               <th className="py-3 px-3 font-semibold text-right text-red-800">Penggalang</th>
               <th className="py-3 px-3 font-semibold text-right text-amber-800">Penegak</th>
               <th className="py-3 px-3 font-semibold text-right text-orange-950">Pandega</th>
+              <th className="py-3 px-3 font-semibold text-right text-[#1E4E79]">Putra (L)</th>
+              <th className="py-3 px-3 font-semibold text-right text-[#9D174D]">Putri (P)</th>
               <th className="py-3 px-3 font-semibold text-right">Total</th>
               <th className="py-3 px-3 font-semibold text-right">Perlu Revisi</th>
               <th className="py-3 px-3 font-semibold text-right">Lolos Admin</th>
@@ -789,6 +871,12 @@ export function KwarranRecapView({
                 <td className="py-3 px-3 text-right text-stone-700">{row.penggalang}</td>
                 <td className="py-3 px-3 text-right text-stone-700">{row.penegak}</td>
                 <td className="py-3 px-3 text-right text-stone-700">{row.pandega}</td>
+                <td className="py-3 px-3 text-right font-semibold text-[#1E4E79]">
+                  {row.putra}
+                </td>
+                <td className="py-3 px-3 text-right font-semibold text-[#9D174D]">
+                  {row.putri}
+                </td>
                 <td className="py-3 px-3 text-right font-semibold text-stone-900">{row.total}</td>
                 <td className="py-3 px-3 text-right text-amber-800">{row.revisi}</td>
                 <td className="py-3 px-3 text-right text-sky-800">{row.lolosAdmin}</td>
@@ -806,6 +894,8 @@ export function KwarranRecapView({
               <td className="py-3 px-3 text-right">{totals.penggalang}</td>
               <td className="py-3 px-3 text-right">{totals.penegak}</td>
               <td className="py-3 px-3 text-right">{totals.pandega}</td>
+              <td className="py-3 px-3 text-right text-[#1E4E79]">{totals.putra}</td>
+              <td className="py-3 px-3 text-right text-[#9D174D]">{totals.putri}</td>
               <td className="py-3 px-3 text-right">{totals.total}</td>
               <td className="py-3 px-3 text-right">{totals.revisi}</td>
               <td className="py-3 px-3 text-right">{totals.lolosAdmin}</td>

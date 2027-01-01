@@ -29,6 +29,10 @@ import {
 } from '../data/masterDatabaseSeed';
 import { KWARRAN_BOJONEGORO } from '../data/sopData';
 import {
+  buildYearGolonganRegNo,
+  getNextRegSeqForGolongan,
+} from '../data/batchSeed';
+import {
   auth,
   loadMasterDatabaseCountFromFirestore,
   signInFirebaseWithGoogle,
@@ -1785,9 +1789,13 @@ function EnrollParticipationModal({
   const selectedMaster = masters.find((m) => m.id === selectedMasterId);
 
   const nextNoReg = useMemo(() => {
-    const sameYearCount = participations.filter((p) => p.tahunSeleksi === tahunSeleksi).length;
-    return `GRD-${tahunSeleksi}-${String(sameYearCount + 1).padStart(4, '0')}`;
-  }, [participations, tahunSeleksi]);
+    const seq = getNextRegSeqForGolongan(
+      participations,
+      golongan,
+      tahunSeleksi
+    );
+    return buildYearGolonganRegNo(tahunSeleksi, golongan, seq);
+  }, [participations, golongan, tahunSeleksi]);
 
   const duplicateHint = useMemo(() => {
     if (mode !== 'new' || (!namaLengkap.trim() && !ntaKta.trim())) return null;

@@ -349,7 +349,7 @@ export function AssessmentDrawer({
   const [gelarKaryaJudul, setGelarKaryaJudul] = useState(participant.gelarKaryaJudul || '');
   const [klarifikasiNote, setKlarifikasiNote] = useState(participant.klarifikasiNote || '');
   const [sesiPelantikan, setSesiPelantikan] = useState(
-    participant.sesiPelantikan || 'Gelombang I — Kursi A-05'
+    participant.sesiPelantikan || ''
   );
   const [tanggalPelantikan, setTanggalPelantikan] = useState(
     participant.tanggalPelantikan || '2026-04-18'
@@ -474,12 +474,13 @@ export function AssessmentDrawer({
             ? 'T'
             : 'D';
     const seq = participant.noRegistrasi.split('-').pop() || '001';
+    const pelantikanCode = sesiPelantikan.trim();
     void runSave('tervalidasi_pelantikan', {
       ...participant,
       status: 'tervalidasi_pelantikan',
       nomorSk: participant.nomorSk || 'SK/014/KWC-BJN/IV/2026',
-      nomorIdPelantikan: participant.nomorIdPelantikan || `PLT-${codePrefix}-${seq.slice(-3)}`,
-      sesiPelantikan: sesiPelantikan.trim(),
+      nomorIdPelantikan: pelantikanCode || participant.nomorIdPelantikan,
+      sesiPelantikan: pelantikanCode,
       tanggalPelantikan,
       gelarKaryaJudul: gelarKaryaJudul.trim() || participant.gelarKaryaJudul,
     });
@@ -495,14 +496,15 @@ export function AssessmentDrawer({
             ? 'T'
             : 'D';
     const seq = participant.noRegistrasi.split('-').pop() || '001';
+    const pelantikanCode = sesiPelantikan.trim();
     void runSave('dilantik', {
       ...participant,
       status: 'dilantik',
       nomorSk: participant.nomorSk || 'SK/014/KWC-BJN/IV/2026',
-      nomorIdPelantikan: participant.nomorIdPelantikan || `PLT-${codePrefix}-${seq.slice(-3)}`,
+      nomorIdPelantikan: pelantikanCode || participant.nomorIdPelantikan,
       nomorSertifikat:
         participant.nomorSertifikat || `SERT/GRD-${codePrefix}/2026/${seq.slice(-3)}`,
-      sesiPelantikan: sesiPelantikan.trim(),
+      sesiPelantikan: pelantikanCode,
       tanggalPelantikan,
     });
   }
@@ -1200,9 +1202,9 @@ export function AssessmentDrawer({
                   </div>
                 </div>
                 <div>
-                  <div className="text-stone-500">Nomor ID Peserta Pelantikan</div>
+                  <div className="text-stone-500">ID Pelantikan (Banjar–Saf)</div>
                   <div className="font-mono font-semibold text-stone-900 mt-0.5">
-                    {participant.nomorIdPelantikan || 'Belum diterbitkan'}
+                    {sesiPelantikan.trim() || participant.sesiPelantikan || 'Belum ditentukan'}
                   </div>
                 </div>
                 <div>
@@ -1221,13 +1223,16 @@ export function AssessmentDrawer({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <label className="space-y-1">
-                  <span className="font-semibold text-stone-700">Sesi / Nomor Kursi Pelantikan</span>
+                  <span className="font-semibold text-stone-700">
+                    Kode ID Pelantikan (Banjar–Saf)
+                  </span>
                   <input
                     type="text"
                     disabled={!canValidateAndInaugurate}
                     value={sesiPelantikan}
                     onChange={(e) => setSesiPelantikan(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-stone-300 bg-white disabled:bg-stone-50"
+                    placeholder="Contoh: 25A (Banjar 25, Saf A)"
+                    className="w-full px-3 py-2 text-xs border border-stone-300 bg-white font-mono disabled:bg-stone-50"
                   />
                 </label>
                 <label className="space-y-1">

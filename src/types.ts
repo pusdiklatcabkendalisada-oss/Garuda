@@ -199,9 +199,41 @@ export interface RoleDefinition {
 export interface RegistrationLockState {
   registrationClosed: boolean;
   dataFinalized: boolean;
+  validationClosed?: boolean;
+  validationClosedAt?: string;
+  validationClosedBy?: string;
   closedAt?: string;
   finalizedAt?: string;
   finalizedBy?: string;
+}
+
+export interface GudepBaValidasiSnapshotItem {
+  noRegistrasi: string;
+  namaLengkap: string;
+  gender: Gender;
+  golongan: Golongan;
+  ntaKta: string;
+  tempatLahir: string;
+  tanggalLahir: string;
+  namaPembina: string;
+  noHpPembina: string;
+}
+
+export interface GudepBaValidasiRecord {
+  id: string;
+  ownerUid: string;
+  accountId: string;
+  batchCode?: string;
+  kwarran: string;
+  gudepNomor: string;
+  namaPangkalan: string;
+  nomorBa: string;
+  locked: boolean;
+  printedByName: string;
+  printedAt: string;
+  participantCount: number;
+  participantIds: string[];
+  participantsSnapshot: GudepBaValidasiSnapshotItem[];
 }
 
 export type VerificationStatus =

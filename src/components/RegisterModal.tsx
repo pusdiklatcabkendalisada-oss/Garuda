@@ -16,7 +16,11 @@ import {
   MAX_AGE_BY_GOLONGAN,
   SOP_DATA,
 } from '../data/sopData';
-import { buildBatchRegNo } from '../data/batchSeed';
+import {
+  buildBatchRegNo,
+  buildYearGolonganRegNo,
+  getNextRegSeqForGolongan,
+} from '../data/batchSeed';
 import { findMatchingMasterForRegistration } from '../data/masterDatabaseSeed';
 import type {
   AdminEvaluation,
@@ -36,6 +40,7 @@ interface RegisterModalProps {
   activeBatch?: SelectionBatch | null;
   defaultKwarran?: string;
   nextSequenceNumber: number;
+  existingParticipants?: Participant[];
   garudaMasters?: GarudaMaster[];
   onClose: () => void;
   onCreate: (participant: Participant, rawFiles: Record<string, File>) => void;
@@ -49,6 +54,7 @@ export function RegisterModal({
   activeBatch = null,
   defaultKwarran = 'Sukosewu',
   nextSequenceNumber,
+  existingParticipants = [],
   garudaMasters = [],
   onClose,
   onCreate,
@@ -87,6 +93,20 @@ export function RegisterModal({
   const [error, setError] = useState('');
 
   const sop = SOP_DATA[golongan];
+  const previewYear = activeBatch?.tahun ?? new Date().getFullYear();
+  const nextSeqForGolongan = useMemo(() => {
+    if (existingParticipants.length === 0) return Math.max(1, nextSequenceNumber);
+    return getNextRegSeqForGolongan(
+      existingParticipants,
+      golongan,
+      previewYear,
+      activeBatch?.id,
+      activeBatch?.batchCode
+    );
+  }, [existingParticipants, golongan, previewYear, activeBatch?.id, activeBatch?.batchCode, nextSequenceNumber]);
+  const previewNoReg = activeBatch
+    ? buildBatchRegNo(activeBatch.tahun, activeBatch.batchNumber, nextSeqForGolongan, golongan)
+    : buildYearGolonganRegNo(previewYear, golongan, nextSeqForGolongan);
 
   const matchingMaster = useMemo(() => {
     if (linkedMaster || garudaMasters.length === 0) return null;
@@ -278,10 +298,7 @@ export function RegisterModal({
       };
     }
 
-    const previewYear = activeBatch?.tahun ?? new Date().getFullYear();
-    const generatedNoReg = activeBatch
-      ? buildBatchRegNo(activeBatch.tahun, activeBatch.batchNumber, nextSequenceNumber)
-      : `GRD-${previewYear}-${String(nextSequenceNumber).padStart(4, '0')}`;
+    const generatedNoReg = previewNoReg;
 
     const newParticipant: Participant = {
       id: `p-${Date.now()}`,
@@ -323,10 +340,8 @@ export function RegisterModal({
             </h2>
             <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
               {activeBatch ? `${activeBatch.namaBatch} (${activeBatch.batchCode}) · ` : ''}
-              No. Registrasi otomatis:{' '}
-              {activeBatch
-                ? buildBatchRegNo(activeBatch.tahun, activeBatch.batchNumber, nextSequenceNumber)
-                : `GRD-${new Date().getFullYear()}-${String(nextSequenceNumber).padStart(4, '0')}`}{' '}
+              No. Registrasi otomatis ({golongan}):{' '}
+              <span className="font-mono font-semibold text-stone-800">{previewNoReg}</span>{' '}
               · Kelengkapan berkas: {uploadedCount}/{totalRequiredCount} file
             </p>
           </div>

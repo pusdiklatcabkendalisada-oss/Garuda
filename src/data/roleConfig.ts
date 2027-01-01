@@ -59,7 +59,7 @@ export const ROLES: RoleDefinition[] = [
       'Tulis catatan klarifikasi & rekomendasi Lolos Administrasi',
       'Akses referensi resmi SOP 4 golongan (PDF)',
     ],
-    allowedTabs: ['beranda', 'peserta', 'database', 'sop', 'jadwal', 'skenario'],
+    allowedTabs: ['beranda', 'peserta', 'sop', 'jadwal', 'skenario'],
   },
   {
     id: 'kwarran',

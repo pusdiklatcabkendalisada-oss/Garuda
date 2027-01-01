@@ -35,6 +35,7 @@ import type {
   DuplicateReport,
   GarudaMaster,
   GarudaParticipation,
+  GudepBaValidasiRecord,
   Participant,
   RegistrationLockState,
   ScheduleStage,
@@ -883,6 +884,7 @@ function buildParticipationDocPayload(p: GarudaParticipation, uid?: string) {
     ...(p.nomorSk ? { nomorSk: clampStr(p.nomorSk, 80) } : {}),
     ...(p.nomorSertifikat ? { nomorSertifikat: clampStr(p.nomorSertifikat, 80) } : {}),
     ...(p.nomorIdPelantikan ? { nomorIdPelantikan: clampStr(p.nomorIdPelantikan, 64) } : {}),
+    ...(p.sesiPelantikan ? { sesiPelantikan: clampStr(p.sesiPelantikan, 64) } : {}),
     ...(p.tanggalPelantikan && /^\d{4}-\d{2}-\d{2}$/.test(p.tanggalPelantikan)
       ? { tanggalPelantikan: p.tanggalPelantikan }
       : {}),
@@ -1201,6 +1203,164 @@ export async function getParticipantWriteDiagnostic(participantId: string): Prom
   }
 }
 
+export async function pushParticipantRegAndSeatPatch(
+  participantId: string,
+  patch: { sesiPelantikan?: string; nomorIdPelantikan?: string }
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof patch.sesiPelantikan === 'string') {
+    payload.sesiPelantikan = clampStr(patch.sesiPelantikan, 64);
+  }
+  if (typeof patch.nomorIdPelantikan === 'string') {
+    payload.nomorIdPelantikan = clampStr(patch.nomorIdPelantikan, 64);
+  }
+  try {
+    await updateDoc(doc(db, 'participants', participantId), payload);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const baseMsg = err instanceof Error ? err.message : String(err || '');
+    const wrapped = new Error(
+      `[participants/${participantId}${code ? ` · ${code}` : ''}] ${baseMsg}`
+    );
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
+  }
+}
+
+export async function pushParticipantGudepBiodataPatch(
+  participantId: string,
+  patch: {
+    namaLengkap: string;
+    gender: 'Putra' | 'Putri';
+    tempatLahir: string;
+    tanggalLahir: string;
+    ntaKta: string;
+    kwarran: string;
+    gudepNomor: string;
+    namaPangkalan: string;
+    namaPembina: string;
+    noHpPembina: string;
+  }
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error(
+      'Akun Google/Firebase belum terhubung. Masuk ulang untuk menyimpan perubahan data peserta.'
+    );
+  }
+  const payload = {
+    namaLengkap: clampMinStr(patch.namaLengkap, 1, 120, 'Peserta'),
+    gender: patch.gender === 'Putri' ? 'Putri' : 'Putra',
+    tempatLahir: clampMinStr(patch.tempatLahir, 1, 80, 'Bojonegoro'),
+    tanggalLahir: ensureDateStr(patch.tanggalLahir, '2010-01-01'),
+    ntaKta: clampStr(patch.ntaKta, 40),
+    kwarran: clampStr(patch.kwarran, 64),
+    gudepNomor: clampStr(patch.gudepNomor, 40),
+    namaPangkalan: clampStr(patch.namaPangkalan, 140),
+    namaPembina: clampMinStr(patch.namaPembina, 1, 120, '-'),
+    noHpPembina: clampStr(patch.noHpPembina, 32, '-'),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await updateDoc(doc(db, 'participants', participantId), payload);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const message =
+      code === 'permission-denied'
+        ? 'Edit data peserta terkunci oleh sistem (Masa Validasi ditutup, Finalisasi aktif, atau BA Validasi sudah dicetak).'
+        : `Gagal menyimpan perubahan data peserta${code ? ` (${code})` : ''}: ${
+            err instanceof Error ? err.message : String(err)
+          }`;
+    const wrapped = new Error(message);
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
+  }
+}
+
+export async function createGudepBaValidasiInFirestore(
+  record: GudepBaValidasiRecord
+): Promise<GudepBaValidasiRecord> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error(
+      'Akun Google/Firebase belum terhubung. Masuk ulang untuk mengesahkan BA Validasi.'
+    );
+  }
+  const normalized: GudepBaValidasiRecord = {
+    ...record,
+    id: uid,
+    ownerUid: uid,
+    accountId: clampStr(record.accountId || uid, 128),
+    ...(record.batchCode ? { batchCode: clampStr(record.batchCode, 24) } : {}),
+    kwarran: clampStr(record.kwarran, 64),
+    gudepNomor: clampStr(record.gudepNomor, 40),
+    namaPangkalan: clampStr(record.namaPangkalan, 140),
+    nomorBa: clampMinStr(record.nomorBa, 1, 80, `BA-VAL/${Date.now()}`),
+    locked: true,
+    printedByName: clampMinStr(record.printedByName, 1, 120, 'Pembina Gudep'),
+    printedAt: clampMinStr(record.printedAt, 1, 40, new Date().toISOString()),
+    participantCount: record.participantsSnapshot.length,
+    participantIds: record.participantIds.slice(0, 500),
+    participantsSnapshot: record.participantsSnapshot.slice(0, 500),
+  };
+  try {
+    await setDoc(doc(db, 'gudepValidations', uid), {
+      ...stripUndefinedDeep(normalized),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return normalized;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const message =
+      code === 'permission-denied'
+        ? 'BA Validasi Gudep sudah pernah disahkan atau izin ditolak oleh Cloud Firestore.'
+        : `Gagal menyimpan BA Validasi ke Cloud Firestore${code ? ` (${code})` : ''}: ${
+            err instanceof Error ? err.message : String(err)
+          }`;
+    const wrapped = new Error(message);
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
+  }
+}
+
+export async function deleteGudepBaValidasiInFirestore(validationId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Akun Google/Firebase belum terhubung.');
+  }
+  try {
+    await deleteDoc(doc(db, 'gudepValidations', validationId));
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const message =
+      code === 'permission-denied'
+        ? 'Hanya Admin Kwarcab atau Super Admin yang dapat membuka kunci BA Validasi Gudep.'
+        : `Gagal membuka kunci BA Validasi${code ? ` (${code})` : ''}: ${
+            err instanceof Error ? err.message : String(err)
+          }`;
+    const wrapped = new Error(message);
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
+  }
+}
+
 export async function deleteParticipantFromFirestore(participantId: string): Promise<void> {
   if (!auth.currentUser) return;
   try {
@@ -1215,27 +1375,48 @@ export async function pushAppConfigToFirestore(
   payload: Record<string, unknown>
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
-  if (!uid) return;
-  try {
-    const sanitized = stripUndefinedDeep(payload);
-    // Avoid exceeding Firestore's 1MB limit with large base64 data URLs
-    if (configId === 'appSettings') {
-      for (const key of ['logoUrl', 'bannerUrl', 'pelantikanImageUrl'] as const) {
-        const val = sanitized[key];
-        if (typeof val === 'string' && val.startsWith('data:') && val.length > 200_000) {
-          delete sanitized[key];
-        }
-      }
-    }
-    await setDoc(doc(db, 'appConfig', configId), {
+  if (!uid) {
+    throw new Error(
+      'Akun Google/Firebase belum terhubung. Masuk ulang sebagai Admin/Super Admin untuk menyinkronkan ke semua akun.'
+    );
+  }
+  const sanitized = stripUndefinedDeep(payload);
+  const docPayload = {
+    id: configId,
+    kind: configId,
+    payload: sanitized,
+    updatedByUid: uid,
+    updatedAt: serverTimestamp(),
+  };
+
+  // Validate serialized payload stays comfortably below Firestore's 1 MiB document limit
+  const approxBytes = new TextEncoder().encode(
+    JSON.stringify({
       id: configId,
       kind: configId,
       payload: sanitized,
       updatedByUid: uid,
-      updatedAt: serverTimestamp(),
-    });
+    })
+  ).length;
+  if (approxBytes > 900_000) {
+    throw new Error(
+      `Ukuran total pengaturan/gambar (${Math.round(approxBytes / 1024)} KB) melebihi batas Cloud Firestore (~900 KB). Gunakan gambar yang lebih kecil lalu coba simpan ulang.`
+    );
+  }
+
+  try {
+    await setDoc(doc(db, 'appConfig', configId), docPayload);
   } catch (err) {
-    console.warn(`Firestore appConfig/${configId} push skipped:`, err);
+    const code = (err as { code?: string })?.code || '';
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(`Firestore appConfig/${configId} push failed:`, err);
+    const message =
+      code === 'permission-denied'
+        ? 'Izin ditolak oleh Cloud Firestore. Pastikan Anda masuk dengan akun Admin/Super Admin yang terhubung dan disetujui.'
+        : `Gagal menyinkronkan appConfig/${configId} ke Cloud Firestore${code ? ` (${code})` : ''}: ${detail}`;
+    const wrapped = new Error(message);
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
   }
 }
 
@@ -1506,11 +1687,45 @@ function buildParticipationStatusPatch(p: GarudaParticipation) {
     ...(typeof p.nomorIdPelantikan === 'string'
       ? { nomorIdPelantikan: clampStr(p.nomorIdPelantikan, 64) }
       : {}),
+    ...(typeof p.sesiPelantikan === 'string'
+      ? { sesiPelantikan: clampStr(p.sesiPelantikan, 64) }
+      : {}),
     ...(typeof p.tanggalPelantikan === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.tanggalPelantikan)
       ? { tanggalPelantikan: p.tanggalPelantikan }
       : {}),
     updatedAt: serverTimestamp(),
   };
+}
+
+export async function pushParticipationRegAndSeatPatch(
+  participationId: string,
+  patch: { sesiPelantikan?: string; nomorIdPelantikan?: string }
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof patch.sesiPelantikan === 'string') {
+    payload.sesiPelantikan = clampStr(patch.sesiPelantikan, 64);
+  }
+  if (typeof patch.nomorIdPelantikan === 'string') {
+    payload.nomorIdPelantikan = clampStr(patch.nomorIdPelantikan, 64);
+  }
+  try {
+    await updateDoc(doc(db, 'garudaParticipation', participationId), payload);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const baseMsg = err instanceof Error ? err.message : String(err || '');
+    const wrapped = new Error(
+      `[garudaParticipation/${participationId}${code ? ` · ${code}` : ''}] ${baseMsg}`
+    );
+    if (code) (wrapped as Error & { code?: string }).code = code;
+    throw wrapped;
+  }
 }
 
 export async function pushParticipationStatusToFirestore(
@@ -1682,12 +1897,46 @@ export interface RealtimeFirestoreCallbacks {
   onStagesSnapshot?: (stages: ScheduleStage[], fromCache: boolean) => void;
   onRegistrationLockSnapshot?: (lock: RegistrationLockState, fromCache: boolean) => void;
   onAppSettingsSnapshot?: (settings: Partial<AppSettings>, fromCache: boolean) => void;
+  onGudepValidationsSnapshot?: (
+    validations: GudepBaValidasiRecord[],
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void;
   onSyncStateSnapshot?: (
     state: RemoteSyncState,
     hasPendingWrites: boolean,
     fromCache: boolean
   ) => void;
   onError?: (err: Error) => void;
+}
+
+/**
+ * Berlangganan pembaruan realtime (onSnapshot) ke dokumen publik non-PII
+ * `appConfig/appSettings` agar identitas, logo, dan banner aplikasi selalu
+ * tersinkron di halaman Login maupun seluruh akun pada perangkat berbeda.
+ */
+export function subscribePublicAppSettings(
+  onUpdate: (
+    settings: Partial<AppSettings>,
+    hasPendingWrites: boolean,
+    fromCache: boolean
+  ) => void,
+  onError?: (err: Error) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'appConfig', 'appSettings'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const payload = snap.data().payload as Partial<AppSettings> | undefined;
+      if (payload && typeof payload === 'object') {
+        onUpdate(payload, snap.metadata.hasPendingWrites, snap.metadata.fromCache);
+      }
+    },
+    (err) => {
+      console.warn('Public appSettings listener warning:', err);
+      onError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  );
 }
 
 /**
@@ -1856,6 +2105,7 @@ export function subscribeToRealtimeFirestore(
                 nomorSk: data.nomorSk ? String(data.nomorSk) : undefined,
                 nomorSertifikat: data.nomorSertifikat ? String(data.nomorSertifikat) : undefined,
                 nomorIdPelantikan: data.nomorIdPelantikan ? String(data.nomorIdPelantikan) : undefined,
+                sesiPelantikan: data.sesiPelantikan ? String(data.sesiPelantikan) : undefined,
                 tanggalPelantikan: data.tanggalPelantikan ? String(data.tanggalPelantikan) : undefined,
                 isArchivedPeriod: Boolean(data.isArchivedPeriod),
                 createdAt: timestampToIso(data.createdAt),
@@ -2096,6 +2346,92 @@ export function subscribeToRealtimeFirestore(
               if (payload && typeof payload === 'object') {
                 callbacks.onAppSettingsSnapshot?.(payload, snap.metadata.fromCache);
               }
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      }
+    }
+
+    // 6b. gudepValidations (BA Validasi Data Peserta lock records)
+    if (callbacks.onGudepValidationsSnapshot) {
+      if (admin || staff) {
+        const q = query(collection(db, 'gudepValidations'), limit(500));
+        unsubscribers.push(
+          onSnapshot(
+            q,
+            (snap) => {
+              const list: GudepBaValidasiRecord[] = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  id: String(data.id || d.id),
+                  ownerUid: String(data.ownerUid || d.id),
+                  accountId: String(data.accountId || d.id),
+                  ...(data.batchCode ? { batchCode: String(data.batchCode) } : {}),
+                  kwarran: String(data.kwarran || ''),
+                  gudepNomor: String(data.gudepNomor || ''),
+                  namaPangkalan: String(data.namaPangkalan || ''),
+                  nomorBa: String(data.nomorBa || ''),
+                  locked: Boolean(data.locked),
+                  printedByName: String(data.printedByName || ''),
+                  printedAt: String(data.printedAt || ''),
+                  participantCount: Number(data.participantCount || 0),
+                  participantIds: Array.isArray(data.participantIds)
+                    ? data.participantIds.map(String)
+                    : [],
+                  participantsSnapshot: Array.isArray(data.participantsSnapshot)
+                    ? data.participantsSnapshot
+                    : [],
+                };
+              });
+              callbacks.onGudepValidationsSnapshot?.(
+                list,
+                snap.metadata.hasPendingWrites,
+                snap.metadata.fromCache
+              );
+            },
+            (err) => callbacks.onError?.(err)
+          )
+        );
+      } else {
+        unsubscribers.push(
+          onSnapshot(
+            doc(db, 'gudepValidations', user.uid),
+            (snap) => {
+              if (!snap.exists()) {
+                callbacks.onGudepValidationsSnapshot?.(
+                  [],
+                  snap.metadata.hasPendingWrites,
+                  snap.metadata.fromCache
+                );
+                return;
+              }
+              const data = snap.data();
+              const rec: GudepBaValidasiRecord = {
+                id: String(data.id || snap.id),
+                ownerUid: String(data.ownerUid || snap.id),
+                accountId: String(data.accountId || snap.id),
+                ...(data.batchCode ? { batchCode: String(data.batchCode) } : {}),
+                kwarran: String(data.kwarran || ''),
+                gudepNomor: String(data.gudepNomor || ''),
+                namaPangkalan: String(data.namaPangkalan || ''),
+                nomorBa: String(data.nomorBa || ''),
+                locked: Boolean(data.locked),
+                printedByName: String(data.printedByName || ''),
+                printedAt: String(data.printedAt || ''),
+                participantCount: Number(data.participantCount || 0),
+                participantIds: Array.isArray(data.participantIds)
+                  ? data.participantIds.map(String)
+                  : [],
+                participantsSnapshot: Array.isArray(data.participantsSnapshot)
+                  ? data.participantsSnapshot
+                  : [],
+              };
+              callbacks.onGudepValidationsSnapshot?.(
+                [rec],
+                snap.metadata.hasPendingWrites,
+                snap.metadata.fromCache
+              );
             },
             (err) => callbacks.onError?.(err)
           )

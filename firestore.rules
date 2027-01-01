@@ -260,6 +260,7 @@ service cloud.firestore {
           'nomorSk',
           'nomorSertifikat',
           'nomorIdPelantikan',
+          'sesiPelantikan',
           'tanggalPelantikan',
           'isArchivedPeriod',
           'ownerUid',
@@ -289,6 +290,7 @@ service cloud.firestore {
         isOptString(data, 'nomorSk', 80) &&
         isOptString(data, 'nomorSertifikat', 80) &&
         isOptString(data, 'nomorIdPelantikan', 64) &&
+        isOptString(data, 'sesiPelantikan', 64) &&
         (!('tanggalPelantikan' in data) || isValidDateStr(data.tanggalPelantikan)) &&
         data.isArchivedPeriod is bool &&
         isValidId(data.ownerUid) &&
@@ -605,6 +607,7 @@ service cloud.firestore {
           'nomorSk',
           'nomorSertifikat',
           'nomorIdPelantikan',
+          'sesiPelantikan',
           'tanggalPelantikan',
           'updatedAt'
         ]) &&
@@ -616,7 +619,21 @@ service cloud.firestore {
         (!affected.hasAny(['nomorSk']) || isOptString(incomingData, 'nomorSk', 80)) &&
         (!affected.hasAny(['nomorSertifikat']) || isOptString(incomingData, 'nomorSertifikat', 80)) &&
         (!affected.hasAny(['nomorIdPelantikan']) || isOptString(incomingData, 'nomorIdPelantikan', 64)) &&
+        (!affected.hasAny(['sesiPelantikan']) || isOptString(incomingData, 'sesiPelantikan', 64)) &&
         (!affected.hasAny(['tanggalPelantikan']) || !('tanggalPelantikan' in incomingData) || isValidDateStr(incomingData.tanggalPelantikan));
+    }
+
+    // Admin/Super Admin may only update sesiPelantikan and nomorIdPelantikan; noRegistrasi is strictly immutable.
+    function isValidAdminRegAndSeatUpdate(existingData, incomingData) {
+      let affected = incomingData.diff(existingData).affectedKeys();
+      return incomingData.updatedAt == request.time &&
+        affected.hasOnly([
+          'sesiPelantikan',
+          'nomorIdPelantikan',
+          'updatedAt'
+        ]) &&
+        (!affected.hasAny(['sesiPelantikan']) || isOptString(incomingData, 'sesiPelantikan', 64)) &&
+        (!affected.hasAny(['nomorIdPelantikan']) || isOptString(incomingData, 'nomorIdPelantikan', 64));
     }
 
     function isValidAppConfig(data) {
@@ -627,6 +644,73 @@ service cloud.firestore {
         data.payload is map &&
         isValidId(data.updatedByUid) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidGudepValidation(data) {
+      return data.keys().hasAll([
+        'id',
+        'ownerUid',
+        'accountId',
+        'kwarran',
+        'gudepNomor',
+        'namaPangkalan',
+        'nomorBa',
+        'locked',
+        'printedByName',
+        'printedAt',
+        'participantCount',
+        'participantIds',
+        'participantsSnapshot',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'accountId',
+          'batchCode',
+          'kwarran',
+          'gudepNomor',
+          'namaPangkalan',
+          'nomorBa',
+          'locked',
+          'printedByName',
+          'printedAt',
+          'participantCount',
+          'participantIds',
+          'participantsSnapshot',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.accountId) &&
+        isOptString(data, 'batchCode', 24) &&
+        isOptString(data, 'kwarran', 64) &&
+        isOptString(data, 'gudepNomor', 40) &&
+        isOptString(data, 'namaPangkalan', 140) &&
+        data.nomorBa is string && data.nomorBa.size() >= 1 && data.nomorBa.size() <= 80 &&
+        data.locked is bool &&
+        data.printedByName is string && data.printedByName.size() >= 1 && data.printedByName.size() <= 120 &&
+        data.printedAt is string && data.printedAt.size() >= 1 && data.printedAt.size() <= 40 &&
+        data.participantCount is int && data.participantCount >= 0 && data.participantCount <= 500 &&
+        data.participantIds is list && data.participantIds.size() <= 500 &&
+        data.participantsSnapshot is list && data.participantsSnapshot.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isGudepBiodataEditLocked() {
+      let lockPath = /databases/$(database)/documents/appConfig/registrationLock;
+      let baPath = /databases/$(database)/documents/gudepValidations/$(request.auth.uid);
+      return (
+        exists(lockPath) && (
+          get(lockPath).data.payload.get('validationClosed', false) == true ||
+          get(lockPath).data.payload.get('dataFinalized', false) == true
+        )
+      ) || (
+        exists(baPath) && get(baPath).data.locked == true
+      );
     }
 
     function isValidStaffInvite(data) {
@@ -898,6 +982,7 @@ service cloud.firestore {
         (
           (
             isAdmin() && (
+              isValidAdminRegAndSeatUpdate(existing(), incoming()) ||
               isValidStaffParticipationUpdate(existing(), incoming()) || (
                 isValidGarudaParticipation(incoming()) &&
                 incoming().id == existing().id &&
@@ -1028,11 +1113,13 @@ service cloud.firestore {
         (
           (
             isAdmin() && (
+              isValidAdminRegAndSeatUpdate(existing(), incoming()) ||
               isValidStaffParticipantUpdate(existing(), incoming()) || (
                 isValidParticipant(incoming()) &&
                 incoming().id == existing().id &&
                 incoming().ownerUid == existing().ownerUid &&
-                incoming().createdAt == existing().createdAt
+                incoming().createdAt == existing().createdAt &&
+                incoming().noRegistrasi == existing().noRegistrasi
               )
             )
           ) || (
@@ -1045,8 +1132,11 @@ service cloud.firestore {
             incoming().createdAt == existing().createdAt &&
             existing().ownerUid == request.auth.uid &&
             incoming().status == existing().status &&
+            incoming().noRegistrasi == existing().noRegistrasi &&
+            incoming().golongan == existing().golongan &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'namaLengkap',
+              'gender',
               'tempatLahir',
               'tanggalLahir',
               'ntaKta',
@@ -1059,7 +1149,22 @@ service cloud.firestore {
               'gelarKaryaJudul',
               'klarifikasiNote',
               'updatedAt'
-            ])
+            ]) &&
+            (
+              !incoming().diff(existing()).affectedKeys().hasAny([
+                'namaLengkap',
+                'gender',
+                'tempatLahir',
+                'tanggalLahir',
+                'ntaKta',
+                'kwarran',
+                'gudepNomor',
+                'namaPangkalan',
+                'namaPembina',
+                'noHpPembina'
+              ]) ||
+              !isGudepBiodataEditLocked()
+            )
           )
         );
       allow delete: if isValidId(participantId) && isAdmin();
@@ -1129,7 +1234,7 @@ service cloud.firestore {
 
     // 9. Global Non-PII App Config (stages, registrationLock, appSettings)
     match /appConfig/{configId} {
-      allow get: if isValidId(configId) && isAppMember();
+      allow get: if isValidId(configId) && (configId == 'appSettings' || isAppMember());
       allow list: if false;
       allow create, update: if isValidId(configId) && isAdmin() &&
         isValidAppConfig(incoming()) &&
@@ -1173,6 +1278,26 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // 11. Gudep BA Validasi Data Peserta (sealed once printed online; Admin can unlock)
+    match /gudepValidations/{validationId} {
+      allow get: if isValidId(validationId) && isSignedIn() && (
+        isAdmin() || isStaffReviewer() || validationId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || isStaffReviewer() || resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(validationId) && isSignedIn() &&
+        validationId == request.auth.uid &&
+        isValidGudepValidation(incoming()) &&
+        incoming().id == validationId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().locked == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(validationId) && isAdmin();
     }
   }
 }

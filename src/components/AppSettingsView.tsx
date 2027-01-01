@@ -6,8 +6,8 @@ import type { AppSettings } from '../types';
 interface AppSettingsViewProps {
   settings: AppSettings;
   adminName: string;
-  onSave: (next: AppSettings) => void;
-  onResetAll: () => void;
+  onSave: (next: AppSettings) => Promise<void>;
+  onResetAll: () => Promise<void>;
 }
 
 type ImageFieldKey = 'logoUrl' | 'bannerUrl' | 'pelantikanImageUrl';
@@ -18,6 +18,7 @@ const IMAGE_SLOT_CONFIG: Array<{
   description: string;
   recommended: string;
   maxWidth: number;
+  maxChars: number;
   aspectClass: string;
   objectFit: 'contain' | 'cover';
 }> = [
@@ -26,8 +27,9 @@ const IMAGE_SLOT_CONFIG: Array<{
     title: 'Logo / Lambang Aplikasi',
     description:
       'Ditampilkan pada Sidebar, Halaman Masuk, Bukti Daftar Gudep, Kartu Peserta, ID Pelantikan, dan E-Sertifikat.',
-    recommended: 'Rasio 1:1 (persegi), PNG/WEBP transparan atau JPG. Otomatis diperkecil maks. 400px.',
-    maxWidth: 400,
+    recommended: 'Rasio 1:1 (persegi), PNG/WEBP transparan atau JPG. Otomatis diperkecil maks. 320px (~140 KB).',
+    maxWidth: 320,
+    maxChars: 140_000,
     aspectClass: 'w-24 h-24 rounded-full',
     objectFit: 'cover',
   },
@@ -36,8 +38,9 @@ const IMAGE_SLOT_CONFIG: Array<{
     title: 'Banner Utama (Login & Hero Dashboard)',
     description:
       'Gambar latar sisi kiri Halaman Masuk dan sisi kanan banner utama Beranda / Dashboard.',
-    recommended: 'Rasio 16:9 atau 4:3 mendatar, JPG/WEBP/PNG. Otomatis dioptimalkan maks. 1280px.',
-    maxWidth: 1280,
+    recommended: 'Rasio 16:9 atau 4:3 mendatar, JPG/WEBP/PNG. Otomatis dioptimalkan maks. 1080px (~260 KB).',
+    maxWidth: 1080,
+    maxChars: 260_000,
     aspectClass: 'w-full h-36',
     objectFit: 'cover',
   },
@@ -46,46 +49,43 @@ const IMAGE_SLOT_CONFIG: Array<{
     title: 'Gambar Pendukung Tahap Pelantikan',
     description:
       'Ditampilkan pada kartu informasi Tahap 14 Pelantikan di bagian bawah Dashboard.',
-    recommended: 'Rasio 16:9 mendatar, JPG/WEBP/PNG. Otomatis dioptimalkan maks. 1200px.',
-    maxWidth: 1200,
+    recommended: 'Rasio 16:9 mendatar, JPG/WEBP/PNG. Otomatis dioptimalkan maks. 960px (~240 KB).',
+    maxWidth: 960,
+    maxChars: 240_000,
     aspectClass: 'w-full h-36',
     objectFit: 'cover',
   },
 ];
 
-async function readAndCompressImage(
-  file: File,
+async function compressDataUrlToBudget(
+  rawUrl: string,
   maxWidth: number,
+  maxChars: number,
   preserveTransparency: boolean
 ): Promise<{ dataUrl?: string; error?: string }> {
-  const validTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
-  if (!validTypes.includes(file.type)) {
-    return { error: 'Format gambar harus PNG, JPG, WEBP, atau SVG.' };
-  }
-  if (file.size > 6 * 1024 * 1024) {
-    return { error: 'Ukuran file gambar terlalu besar (maksimal 6 MB).' };
-  }
-
-  // Keep small SVG files intact
-  if (file.type === 'image/svg+xml') {
-    if (file.size > 250 * 1024) {
-      return { error: 'Ukuran file SVG maksimal 250 KB.' };
+  if (!rawUrl.startsWith('data:')) return { dataUrl: rawUrl };
+  if (rawUrl.startsWith('data:image/svg+xml')) {
+    if (rawUrl.length > maxChars) {
+      return {
+        error: `Ukuran file SVG (${Math.round(rawUrl.length / 1024)} KB) terlalu besar untuk sinkronisasi cloud (maks. ${Math.round(maxChars / 1024)} KB).`,
+      };
     }
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve({ dataUrl: String(reader.result || '') });
-      reader.onerror = () => resolve({ error: 'Gagal membaca file SVG.' });
-      reader.readAsDataURL(file);
-    });
+    return { dataUrl: rawUrl };
   }
 
   return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rawUrl = String(reader.result || '');
-      const img = new window.Image();
-      img.onload = () => {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+    const img = new window.Image();
+    img.onload = () => {
+      const mimeCandidates = preserveTransparency
+        ? ['image/webp', 'image/png', 'image/jpeg']
+        : ['image/webp', 'image/jpeg'];
+      const widthFactors = [1, 0.85, 0.7, 0.55];
+      const qualities = [0.84, 0.72, 0.6, 0.48, 0.36];
+      let bestUrl = '';
+
+      for (const wf of widthFactors) {
+        const cappedW = Math.max(120, Math.round(maxWidth * wf));
+        const scale = img.width > cappedW ? cappedW / img.width : 1;
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
         const canvas = document.createElement('canvas');
@@ -96,16 +96,63 @@ async function readAndCompressImage(
           resolve({ dataUrl: rawUrl });
           return;
         }
+        ctx.clearRect(0, 0, targetW, targetH);
         ctx.drawImage(img, 0, 0, targetW, targetH);
-        const outputMime =
-          preserveTransparency && (file.type === 'image/png' || file.type === 'image/webp')
-            ? 'image/png'
-            : 'image/jpeg';
-        const quality = outputMime === 'image/jpeg' ? 0.82 : undefined;
-        resolve({ dataUrl: canvas.toDataURL(outputMime, quality) });
-      };
-      img.onerror = () => resolve({ error: 'Gambar tidak dapat diproses. Coba file lain.' });
-      img.src = rawUrl;
+
+        for (const mime of mimeCandidates) {
+          if (mime === 'image/png') {
+            const candidate = canvas.toDataURL(mime);
+            if (!bestUrl || candidate.length < bestUrl.length) bestUrl = candidate;
+            if (candidate.length <= maxChars) {
+              resolve({ dataUrl: candidate });
+              return;
+            }
+            continue;
+          }
+          for (const q of qualities) {
+            if (mime === 'image/jpeg' && preserveTransparency) {
+              ctx.save();
+              ctx.globalCompositeOperation = 'destination-over';
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, targetW, targetH);
+              ctx.restore();
+            }
+            const candidate = canvas.toDataURL(mime, q);
+            if (!bestUrl || candidate.length < bestUrl.length) bestUrl = candidate;
+            if (candidate.length <= maxChars) {
+              resolve({ dataUrl: candidate });
+              return;
+            }
+          }
+        }
+      }
+
+      resolve({ dataUrl: bestUrl || rawUrl });
+    };
+    img.onerror = () => resolve({ error: 'Gambar tidak dapat diproses. Coba file lain.' });
+    img.src = rawUrl;
+  });
+}
+
+async function readAndCompressImage(
+  file: File,
+  maxWidth: number,
+  maxChars: number,
+  preserveTransparency: boolean
+): Promise<{ dataUrl?: string; error?: string }> {
+  const validTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+  if (!validTypes.includes(file.type)) {
+    return { error: 'Format gambar harus PNG, JPG, WEBP, atau SVG.' };
+  }
+  if (file.size > 6 * 1024 * 1024) {
+    return { error: 'Ukuran file gambar terlalu besar (maksimal 6 MB).' };
+  }
+
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      void compressDataUrlToBudget(rawUrl, maxWidth, maxChars, preserveTransparency).then(resolve);
     };
     reader.onerror = () => resolve({ error: 'Gagal membaca file gambar.' });
     reader.readAsDataURL(file);
@@ -123,6 +170,7 @@ export function AppSettingsView({
     null
   );
   const [processingSlot, setProcessingSlot] = useState<ImageFieldKey | null>(null);
+  const [saving, setSaving] = useState(false);
   const fileInputsRef = useRef<Partial<Record<ImageFieldKey, HTMLInputElement | null>>>({});
 
   useEffect(() => {
@@ -150,6 +198,7 @@ export function AppSettingsView({
   async function handleImageUpload(
     key: ImageFieldKey,
     maxWidth: number,
+    maxChars: number,
     e: React.ChangeEvent<HTMLInputElement>
   ) {
     const file = e.target.files?.[0];
@@ -159,6 +208,7 @@ export function AppSettingsView({
     const { dataUrl, error } = await readAndCompressImage(
       file,
       maxWidth,
+      maxChars,
       key === 'logoUrl'
     );
     setProcessingSlot(null);
@@ -172,12 +222,13 @@ export function AppSettingsView({
     updateField(key, dataUrl);
     setFeedback({
       type: 'success',
-      text: `Gambar "${file.name}" dimuat ke pratinjau. Klik "Simpan Pengaturan" untuk menerapkan ke seluruh aplikasi.`,
+      text: `Gambar "${file.name}" dimuat & dioptimalkan (${Math.round(dataUrl.length / 1024)} KB). Klik "Simpan Pengaturan" untuk menyinkronkan ke semua akun.`,
     });
   }
 
-  function handleSaveSubmit(e: React.FormEvent) {
+  async function handleSaveSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (saving || processingSlot) return;
     if (!draft.appName.trim()) {
       setFeedback({ type: 'error', text: 'Nama aplikasi tidak boleh kosong.' });
       return;
@@ -187,32 +238,94 @@ export function AppSettingsView({
       return;
     }
 
-    const cleaned: AppSettings = {
-      ...draft,
-      appName: draft.appName.trim(),
-      appSubtitle: draft.appSubtitle.trim() || DEFAULT_APP_SETTINGS.appSubtitle,
-      organizationName: draft.organizationName.trim(),
-      organizationShortName:
-        draft.organizationShortName.trim() || draft.organizationName.trim(),
-      loginHeadline: draft.loginHeadline.trim() || DEFAULT_APP_SETTINGS.loginHeadline,
-      loginDescription:
-        draft.loginDescription.trim() || DEFAULT_APP_SETTINGS.loginDescription,
-      pelantikanTitle:
-        draft.pelantikanTitle.trim() || DEFAULT_APP_SETTINGS.pelantikanTitle,
-      footerText: draft.footerText.trim() || DEFAULT_APP_SETTINGS.footerText,
-      logoUrl: draft.logoUrl.trim() || DEFAULT_APP_SETTINGS.logoUrl,
-      bannerUrl: draft.bannerUrl.trim() || DEFAULT_APP_SETTINGS.bannerUrl,
-      pelantikanImageUrl:
-        draft.pelantikanImageUrl.trim() || DEFAULT_APP_SETTINGS.pelantikanImageUrl,
-      updatedBy: adminName,
-      updatedAt: new Date().toISOString(),
-    };
+    setSaving(true);
+    setFeedback(null);
 
-    onSave(cleaned);
-    setFeedback({
-      type: 'success',
-      text: 'Pengaturan aplikasi berhasil disimpan dan langsung diterapkan ke seluruh halaman & tab terbuka.',
-    });
+    try {
+      const optimizedImages: Partial<Record<ImageFieldKey, string>> = {};
+      for (const slot of IMAGE_SLOT_CONFIG) {
+        const current = draft[slot.key].trim() || DEFAULT_APP_SETTINGS[slot.key];
+        if (current.startsWith('data:') && current.length > slot.maxChars) {
+          const { dataUrl, error } = await compressDataUrlToBudget(
+            current,
+            slot.maxWidth,
+            slot.maxChars,
+            slot.key === 'logoUrl'
+          );
+          if (error || !dataUrl) {
+            setFeedback({
+              type: 'error',
+              text: `${slot.title}: ${error || 'Gagal mengoptimalkan gambar.'}`,
+            });
+            return;
+          }
+          optimizedImages[slot.key] = dataUrl;
+        } else {
+          optimizedImages[slot.key] = current;
+        }
+      }
+
+      const cleaned: AppSettings = {
+        ...draft,
+        appName: draft.appName.trim(),
+        appSubtitle: draft.appSubtitle.trim() || DEFAULT_APP_SETTINGS.appSubtitle,
+        organizationName: draft.organizationName.trim(),
+        organizationShortName:
+          draft.organizationShortName.trim() || draft.organizationName.trim(),
+        loginHeadline: draft.loginHeadline.trim() || DEFAULT_APP_SETTINGS.loginHeadline,
+        loginDescription:
+          draft.loginDescription.trim() || DEFAULT_APP_SETTINGS.loginDescription,
+        pelantikanTitle:
+          draft.pelantikanTitle.trim() || DEFAULT_APP_SETTINGS.pelantikanTitle,
+        footerText: draft.footerText.trim() || DEFAULT_APP_SETTINGS.footerText,
+        logoUrl: optimizedImages.logoUrl || DEFAULT_APP_SETTINGS.logoUrl,
+        bannerUrl: optimizedImages.bannerUrl || DEFAULT_APP_SETTINGS.bannerUrl,
+        pelantikanImageUrl:
+          optimizedImages.pelantikanImageUrl || DEFAULT_APP_SETTINGS.pelantikanImageUrl,
+        updatedBy: adminName,
+        updatedAt: new Date().toISOString(),
+      };
+
+      await onSave(cleaned);
+      setDraft(cleaned);
+      setFeedback({
+        type: 'success',
+        text: 'Pengaturan aplikasi berhasil disimpan & tersinkron realtime ke semua akun dan perangkat.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan & menyinkronkan pengaturan aplikasi ke Cloud Firestore.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleResetClick() {
+    if (saving || processingSlot) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await onResetAll();
+      setFeedback({
+        type: 'success',
+        text: 'Seluruh pengaturan identitas dan gambar dikembalikan ke bawaan & tersinkron ke semua akun.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mereset pengaturan aplikasi di Cloud Firestore.',
+      });
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -228,35 +341,31 @@ export function AppSettingsView({
           </h1>
           <p className="text-sm text-stone-600 mt-1 max-w-2xl">
             Atur nama aplikasi, nama organisasi, teks halaman masuk, logo/lambang, banner utama,
-            dan gambar pendukung pelantikan. Perubahan diterapkan langsung ke sidebar, halaman
-            login, dashboard, dokumen cetak, dan judul browser.
+            dan gambar pendukung pelantikan. Perubahan disinkronkan realtime ke sidebar, halaman
+            login, dashboard, dokumen cetak, dan semua akun/perangkat.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              onResetAll();
-              setFeedback({
-                type: 'success',
-                text: 'Seluruh pengaturan identitas dan gambar dikembalikan ke bawaan awal.',
-              });
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 cursor-pointer whitespace-nowrap"
+            disabled={saving || Boolean(processingSlot)}
+            onClick={() => void handleResetClick()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Reset ke Bawaan
+            {saving ? 'Memproses...' : 'Reset ke Bawaan'}
           </button>
 
           {isDirty && (
             <button
               type="button"
+              disabled={saving}
               onClick={() => {
                 setDraft(settings);
                 setFeedback(null);
               }}
-              className="px-3.5 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 cursor-pointer whitespace-nowrap"
+              className="px-3.5 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
             >
               Batalkan
             </button>
@@ -264,10 +373,11 @@ export function AppSettingsView({
 
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer whitespace-nowrap"
+            disabled={saving || Boolean(processingSlot)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <Save className="w-3.5 h-3.5" />
-            Simpan Pengaturan
+            {saving ? 'Menyimpan & Menyinkronkan...' : 'Simpan Pengaturan'}
           </button>
         </div>
       </div>
@@ -473,7 +583,9 @@ export function AppSettingsView({
                             }}
                             type="file"
                             accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                            onChange={(e) => handleImageUpload(slot.key, slot.maxWidth, e)}
+                            onChange={(e) =>
+                              handleImageUpload(slot.key, slot.maxWidth, slot.maxChars, e)
+                            }
                             className="sr-only"
                           />
                           <span className="text-[11px] text-stone-500">
@@ -647,8 +759,8 @@ export function AppSettingsView({
                   <div>Saat ini menggunakan pengaturan bawaan sistem.</div>
                 )}
                 <div>
-                  Catatan: Gambar & pengaturan tersimpan lokal di peramban dan tersinkronisasi
-                  realtime antar tab/akun pada peramban yang sama.
+                  Catatan: Gambar otomatis dioptimalkan agar ringan dan tersinkronisasi realtime ke
+                  seluruh akun, perangkat, dan halaman login melalui Cloud Firestore.
                 </div>
               </div>
             </div>
