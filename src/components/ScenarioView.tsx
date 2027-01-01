@@ -213,7 +213,7 @@ const DEV_ROADMAP = [
     title: 'Rekap Kwarran, Validasi & Dokumen Cetak',
     duration: 'Minggu 6–7',
     deliverable:
-      'Dashboard monitoring 28 Kwarran, ekspor CSV/Excel, validasi akhir pra-pelantikan, generator penomoran otomatis, dan template cetak E-Sertifikat.',
+      'Dashboard monitoring 28 Kwarran, ekspor Excel, validasi akhir pra-pelantikan, generator penomoran otomatis, dan template cetak E-Sertifikat.',
   },
   {
     fase: 'Fase 4',

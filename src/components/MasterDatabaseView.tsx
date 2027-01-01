@@ -20,8 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import {
-  exportFullParticipationsCsv,
-  exportMastersCsv,
+  exportFullParticipationsExcel,
+  exportMastersExcel,
   findMatchingMasterForRegistration,
   getParticipantStatusLabel,
   getVerificationStatusLabel,
@@ -419,8 +419,8 @@ export function MasterDatabaseView({
   }
 
   function handleExportMasters() {
-    exportMastersCsv(filteredMasters, participations);
-    onLogExport('Ekspor CSV Profil Induk (garudaMaster)', filteredMasters.length);
+    exportMastersExcel(filteredMasters, participations);
+    onLogExport('Ekspor Excel Profil Induk (garudaMaster)', filteredMasters.length);
   }
 
   function handleExportParticipations() {
@@ -432,8 +432,8 @@ export function MasterDatabaseView({
       if (filterKwarran !== 'semua' && p.kwarran !== filterKwarran) return false;
       return true;
     });
-    exportFullParticipationsCsv(rows, mastersById);
-    onLogExport('Ekspor CSV Riwayat Partisipasi (garudaParticipation)', rows.length);
+    exportFullParticipationsExcel(rows, mastersById);
+    onLogExport('Ekspor Excel Riwayat Partisipasi (garudaParticipation)', rows.length);
   }
 
   async function handleGoogleSignIn() {
@@ -571,7 +571,7 @@ export function MasterDatabaseView({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-800 hover:bg-stone-50 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            CSV Profil Induk
+            Excel Profil Induk
           </button>
           <button
             type="button"
@@ -579,7 +579,7 @@ export function MasterDatabaseView({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-stone-300 bg-white text-stone-800 hover:bg-stone-50 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            CSV Riwayat Periode
+            Excel Riwayat Periode
           </button>
           {isAdmin && (
             <button

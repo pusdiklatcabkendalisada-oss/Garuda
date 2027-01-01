@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 import type {
   AuditLogEntry,
   DuplicateReport,
@@ -689,27 +690,36 @@ export function filterMasterDatabaseForUser(
   return { masters: visibleMasters, participations: visibleParticipations };
 }
 
-// === CSV Export Helpers ===
+// === Excel Export Helpers ===
 
-function escapeCsvCell(val: string | number | undefined): string {
-  const s = String(val ?? '');
-  return `"${s.replace(/"/g, '""')}"`;
+function downloadExcel(
+  headers: string[],
+  rows: Array<Array<string | number>>,
+  sheetName: string,
+  filename: string
+) {
+  const aoa: Array<Array<string | number>> = [headers, ...rows];
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = headers.map((header, colIdx) => {
+    let maxLen = header.length;
+    for (const row of rows) {
+      const len = String(row[colIdx] ?? '').length;
+      if (len > maxLen) maxLen = len;
+    }
+    return { wch: Math.min(Math.max(maxLen + 2, 12), 45) };
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  const xlsxFilename = filename.toLowerCase().endsWith('.xlsx')
+    ? filename
+    : `${filename.replace(/\.csv$/i, '')}.xlsx`;
+  XLSX.writeFile(wb, xlsxFilename);
 }
 
-function downloadCsv(lines: string[], filename: string) {
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-export function exportMastersCsv(
+export function exportMastersExcel(
   masters: GarudaMaster[],
   participations: GarudaParticipation[],
-  filename = 'database_induk_garuda_master_bojonegoro.csv'
+  filename = 'database_induk_garuda_master_bojonegoro.xlsx'
 ) {
   const headers = [
     'ID Induk Permanen',
@@ -728,44 +738,39 @@ export function exportMastersCsv(
     'Status Terakhir',
   ];
 
-  const lines = [
-    headers.map(escapeCsvCell).join(','),
-    ...masters.map((m) => {
-      const history = participations
-        .filter((p) => p.masterId === m.id)
-        .sort((a, b) => b.tahunSeleksi - a.tahunSeleksi);
-      const latest = history[0];
-      const years = Array.from(new Set(history.map((h) => h.tahunSeleksi)))
-        .sort((a, b) => a - b)
-        .join('; ');
-      return [
-        m.idInduk,
-        m.namaLengkap,
-        m.gender,
-        m.tempatLahir,
-        m.tanggalLahir,
-        m.ntaKta,
-        m.kwarranAsal,
-        m.gudepAsalNomor,
-        m.namaPangkalanAsal,
-        getVerificationStatusLabel(m.verificationStatus),
-        history.length,
-        years,
-        latest?.golongan || '-',
-        latest ? getParticipantStatusLabel(latest.status) : '-',
-      ]
-        .map(escapeCsvCell)
-        .join(',');
-    }),
-  ];
+  const rows: Array<Array<string | number>> = masters.map((m) => {
+    const history = participations
+      .filter((p) => p.masterId === m.id)
+      .sort((a, b) => b.tahunSeleksi - a.tahunSeleksi);
+    const latest = history[0];
+    const years = Array.from(new Set(history.map((h) => h.tahunSeleksi)))
+      .sort((a, b) => a - b)
+      .join('; ');
+    return [
+      String(m.idInduk ?? ''),
+      String(m.namaLengkap ?? ''),
+      String(m.gender ?? ''),
+      String(m.tempatLahir ?? ''),
+      String(m.tanggalLahir ?? ''),
+      String(m.ntaKta ?? ''),
+      String(m.kwarranAsal ?? ''),
+      String(m.gudepAsalNomor ?? ''),
+      String(m.namaPangkalanAsal ?? ''),
+      getVerificationStatusLabel(m.verificationStatus),
+      history.length,
+      years,
+      latest?.golongan || '-',
+      latest ? getParticipantStatusLabel(latest.status) : '-',
+    ];
+  });
 
-  downloadCsv(lines, filename);
+  downloadExcel(headers, rows, 'Profil Induk', filename);
 }
 
-export function exportFullParticipationsCsv(
+export function exportFullParticipationsExcel(
   participations: GarudaParticipation[],
   mastersById: Map<string, GarudaMaster>,
-  filename = 'riwayat_partisipasi_garuda_lintas_periode.csv'
+  filename = 'riwayat_partisipasi_garuda_lintas_periode.xlsx'
 ) {
   const headers = [
     'ID Partisipasi',
@@ -790,34 +795,29 @@ export function exportFullParticipationsCsv(
     (a, b) => b.tahunSeleksi - a.tahunSeleksi || a.noRegistrasi.localeCompare(b.noRegistrasi)
   );
 
-  const lines = [
-    headers.map(escapeCsvCell).join(','),
-    ...sorted.map((p) => {
-      const master = mastersById.get(p.masterId);
-      return [
-        p.id,
-        p.idInduk,
-        master?.namaLengkap || '-',
-        p.tahunSeleksi,
-        p.noRegistrasi,
-        p.golongan,
-        p.kwarran,
-        p.gudepNomor,
-        p.namaPangkalan,
-        p.tanggalDaftar,
-        getParticipantStatusLabel(p.status),
-        p.interviewAverage ?? '',
-        p.nomorSk ?? '',
-        p.nomorSertifikat ?? '',
-        p.tanggalPelantikan ?? '',
-        p.isArchivedPeriod ? 'Ya' : 'Aktif',
-      ]
-        .map(escapeCsvCell)
-        .join(',');
-    }),
-  ];
+  const rows: Array<Array<string | number>> = sorted.map((p) => {
+    const master = mastersById.get(p.masterId);
+    return [
+      String(p.id ?? ''),
+      String(p.idInduk ?? ''),
+      String(master?.namaLengkap || '-'),
+      p.tahunSeleksi,
+      String(p.noRegistrasi ?? ''),
+      String(p.golongan ?? ''),
+      String(p.kwarran ?? ''),
+      String(p.gudepNomor ?? ''),
+      String(p.namaPangkalan ?? ''),
+      String(p.tanggalDaftar ?? ''),
+      getParticipantStatusLabel(p.status),
+      p.interviewAverage ?? '',
+      String(p.nomorSk ?? ''),
+      String(p.nomorSertifikat ?? ''),
+      String(p.tanggalPelantikan ?? ''),
+      p.isArchivedPeriod ? 'Ya' : 'Aktif',
+    ];
+  });
 
-  downloadCsv(lines, filename);
+  downloadExcel(headers, rows, 'Riwayat Partisipasi', filename);
 }
 
 export const GOLONGAN_LIST: Golongan[] = ['Siaga', 'Penggalang', 'Penegak', 'Pandega'];

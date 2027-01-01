@@ -3038,7 +3038,7 @@ export default function App() {
 
   function handleLogExport(exportLabel: string, rowCount: number) {
     appendAuditLog(
-      'EXPORT_CSV',
+      'EXPORT_EXCEL',
       'export',
       'database-induk',
       `${exportLabel} (${rowCount} baris) diunduh oleh ${currentUser?.nama || 'Pengguna'}.`

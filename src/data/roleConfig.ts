@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 import type {
   AppSettings,
   Golongan,
@@ -148,7 +149,7 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function exportParticipantsCsv(
+export function exportParticipantsExcel(
   rows: Array<{
     noRegistrasi: string;
     namaLengkap: string;
@@ -162,7 +163,7 @@ export function exportParticipantsCsv(
     interviewAverage?: number;
     nomorSertifikat?: string;
   }>,
-  filename = 'rekap_pramuka_garuda_bojonegoro.csv'
+  filename = 'rekap_pramuka_garuda_bojonegoro.xlsx'
 ) {
   const headers = [
     'No Registrasi',
@@ -177,37 +178,35 @@ export function exportParticipantsCsv(
     'Rata-rata Wawancara',
     'Nomor E-Sertifikat',
   ];
-  const escape = (val: string | number | undefined) => {
-    const s = String(val ?? '');
-    return `"${s.replace(/"/g, '""')}"`;
-  };
-  const csvLines = [
-    headers.map(escape).join(','),
-    ...rows.map((r) =>
-      [
-        r.noRegistrasi,
-        r.namaLengkap,
-        r.gender,
-        r.golongan,
-        r.ntaKta,
-        r.kwarran,
-        r.gudepNomor,
-        r.namaPangkalan,
-        r.status,
-        r.interviewAverage ?? '',
-        r.nomorSertifikat ?? '',
-      ]
-        .map(escape)
-        .join(',')
-    ),
-  ];
-  const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  const dataRows: Array<Array<string | number>> = rows.map((r) => [
+    String(r.noRegistrasi ?? ''),
+    String(r.namaLengkap ?? ''),
+    String(r.gender ?? ''),
+    String(r.golongan ?? ''),
+    String(r.ntaKta ?? ''),
+    String(r.kwarran ?? ''),
+    String(r.gudepNomor ?? ''),
+    String(r.namaPangkalan ?? ''),
+    String(r.status ?? ''),
+    r.interviewAverage ?? '',
+    String(r.nomorSertifikat ?? ''),
+  ]);
+  const aoa: Array<Array<string | number>> = [headers, ...dataRows];
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = headers.map((header, colIdx) => {
+    let maxLen = header.length;
+    for (const row of dataRows) {
+      const len = String(row[colIdx] ?? '').length;
+      if (len > maxLen) maxLen = len;
+    }
+    return { wch: Math.min(Math.max(maxLen + 2, 12), 45) };
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Data Peserta');
+  const xlsxFilename = filename.toLowerCase().endsWith('.xlsx')
+    ? filename
+    : `${filename.replace(/\.csv$/i, '')}.xlsx`;
+  XLSX.writeFile(wb, xlsxFilename);
 }
 
 function normalizeToken(value?: string): string {

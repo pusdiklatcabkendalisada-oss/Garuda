@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  exportParticipantsCsv,
+  exportParticipantsExcel,
   formatFileSize,
   getAllowedInterviewGolongansForRole,
   getInterviewAuthorityForGolongan,
@@ -307,18 +307,18 @@ export function KwarranRecapView({
 
           <button
             onClick={() =>
-              exportParticipantsCsv(
+              exportParticipantsExcel(
                 scopedParticipants.map((p) => ({
                   ...p,
                   status: STATUS_META[p.status].label,
                 })),
-                `rekap_kwarran_${isKwarranRole ? activeKwarran.toLowerCase() : 'semua'}.csv`
+                `rekap_kwarran_${isKwarranRole ? activeKwarran.toLowerCase() : 'semua'}.xlsx`
               )
             }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#231A16] text-white hover:bg-[#3B2E28] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            Unduh Rekap CSV
+            Unduh Rekap Excel
           </button>
         </div>
       </div>

@@ -23,7 +23,7 @@ import {
 } from '../lib/pelantikanExcel';
 import {
   canRoleScoreInterviewGolongan,
-  exportParticipantsCsv,
+  exportParticipantsExcel,
   getEligibleAdminAssessors,
   ROLE_MAP,
   type AdminDistributionSummary,
@@ -344,18 +344,18 @@ export function ParticipantsView({
           )}
           <button
             onClick={() =>
-              exportParticipantsCsv(
+              exportParticipantsExcel(
                 filtered.map((p) => ({
                   ...p,
                   status: STATUS_META[p.status].label,
                 })),
-                `peserta_garuda_${role}.csv`
+                `peserta_garuda_${role}.xlsx`
               )
             }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-medium border border-stone-300 bg-white text-stone-800 hover:bg-stone-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
-            Unduh CSV
+            Unduh Excel
           </button>
           {isGudep && onOpenBaValidasi && participants.length > 0 && (
             <button
