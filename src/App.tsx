@@ -1207,9 +1207,10 @@ export default function App() {
   const scopedParticipants = currentUser
     ? filterParticipantsForUser(participants, currentUser, activeBatchId)
     : [];
-  const scopedMasterDb = currentUser
-    ? filterMasterDatabaseForUser(garudaMasters, garudaParticipations, currentUser, activeBatchId)
-    : { masters: [], participations: [] };
+  const scopedMasterDb =
+    currentUser && isAdminRole
+      ? filterMasterDatabaseForUser(garudaMasters, garudaParticipations, currentUser, activeBatchId)
+      : { masters: [], participations: [] };
   const effectiveKwarran = currentUser?.kwarran || activeKwarran;
   const batchSuffix = activeBatch ? ` · ${activeBatch.namaBatch}` : ' · Belum ada batch aktif';
   const scopeText = !currentUser
@@ -1545,7 +1546,19 @@ export default function App() {
     );
   }
 
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!ROLE_MAP[currentUser.role].allowedTabs.includes(activeTab)) {
+      setActiveTab('beranda');
+    }
+  }, [currentUser, activeTab]);
+
   function handleNavigate(tab: NavTab) {
+    if (currentUser && !ROLE_MAP[currentUser.role].allowedTabs.includes(tab)) {
+      setActiveTab('beranda');
+      setMobileMenuOpen(false);
+      return;
+    }
     setActiveTab(tab);
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
