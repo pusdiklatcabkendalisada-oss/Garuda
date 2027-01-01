@@ -326,37 +326,40 @@ export async function downloadRegistrationReceiptPdf(
 
   y += 30;
 
-  // Signature area
-  const sigY = Math.max(y, 232);
+  // Signature area — Andalan Cabang Bidang Pramuka Garuda
+  const sigY = Math.max(y, 230);
+  const sigCenterX = pageW - marginX - 42;
+
   doc.setTextColor(28, 25, 23);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-
-  const leftSigX = marginX + 38;
-  const rightSigX = pageW - marginX - 38;
-
-  doc.text('Peserta / Orang Tua,', leftSigX, sigY, { align: 'center' });
   doc.text(
     `Bojonegoro, ${formatTanggalIdPanjang(participant.tanggalDaftar)}`,
-    rightSigX,
-    sigY - 4.5,
+    sigCenterX,
+    sigY,
     { align: 'center' }
   );
-  doc.text('Pembina Gugus Depan,', rightSigX, sigY, { align: 'center' });
 
   doc.setFont('helvetica', 'bold');
-  doc.text(participant.namaLengkap || '______________________', leftSigX, sigY + 20, {
-    align: 'center',
-  });
-  doc.text(participant.namaPembina || '______________________', rightSigX, sigY + 20, {
-    align: 'center',
-  });
+  doc.setFontSize(9.5);
+  doc.text('Andalan Cabang', sigCenterX, sigY + 6, { align: 'center' });
+  doc.text('Bidang Pramuka Garuda', sigCenterX, sigY + 11, { align: 'center' });
+
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8.5);
+  doc.setTextColor(120, 113, 108);
+  doc.text('ttd', sigCenterX, sigY + 23, { align: 'center' });
+
+  doc.setDrawColor(68, 64, 60);
+  doc.setLineWidth(0.35);
+  doc.line(sigCenterX - 28, sigY + 32, sigCenterX + 28, sigY + 32);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.8);
   doc.setTextColor(120, 113, 108);
-  doc.text(`NTA: ${participant.ntaKta || '-'}`, leftSigX, sigY + 24.5, { align: 'center' });
-  doc.text(`HP: ${participant.noHpPembina || '-'}`, rightSigX, sigY + 24.5, { align: 'center' });
+  doc.text(appSettings.organizationShortName || 'Kwarcab Bojonegoro', sigCenterX, sigY + 36.5, {
+    align: 'center',
+  });
 
   // Footer
   doc.setDrawColor(214, 211, 209);

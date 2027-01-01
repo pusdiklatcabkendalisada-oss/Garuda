@@ -700,14 +700,52 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidOwnerParticipantUpdate(existingData, incomingData) {
+      let affected = incomingData.diff(existingData).affectedKeys();
+      return incomingData.updatedAt == request.time &&
+        existingData.ownerUid == request.auth.uid &&
+        affected.hasOnly([
+          'namaLengkap',
+          'gender',
+          'tempatLahir',
+          'tanggalLahir',
+          'ntaKta',
+          'kwarran',
+          'gudepNomor',
+          'namaPangkalan',
+          'namaPembina',
+          'noHpPembina',
+          'adminEvaluations',
+          'gelarKaryaJudul',
+          'klarifikasiNote',
+          'updatedAt'
+        ]) &&
+        (!affected.hasAny(['namaLengkap']) || (incomingData.namaLengkap is string && incomingData.namaLengkap.size() >= 1 && incomingData.namaLengkap.size() <= 120)) &&
+        (!affected.hasAny(['gender']) || incomingData.gender in ['Putra', 'Putri']) &&
+        (!affected.hasAny(['tempatLahir']) || isOptString(incomingData, 'tempatLahir', 80)) &&
+        (!affected.hasAny(['tanggalLahir']) || isOptString(incomingData, 'tanggalLahir', 10)) &&
+        (!affected.hasAny(['ntaKta']) || isOptString(incomingData, 'ntaKta', 40)) &&
+        (!affected.hasAny(['kwarran']) || isOptString(incomingData, 'kwarran', 64)) &&
+        (!affected.hasAny(['gudepNomor']) || isOptString(incomingData, 'gudepNomor', 40)) &&
+        (!affected.hasAny(['namaPangkalan']) || isOptString(incomingData, 'namaPangkalan', 140)) &&
+        (!affected.hasAny(['namaPembina']) || isOptString(incomingData, 'namaPembina', 120)) &&
+        (!affected.hasAny(['noHpPembina']) || isOptString(incomingData, 'noHpPembina', 32)) &&
+        (!affected.hasAny(['adminEvaluations']) || !('adminEvaluations' in incomingData) || incomingData.adminEvaluations is map) &&
+        (!affected.hasAny(['gelarKaryaJudul']) || isOptString(incomingData, 'gelarKaryaJudul', 200)) &&
+        (!affected.hasAny(['klarifikasiNote']) || isOptString(incomingData, 'klarifikasiNote', 500));
+    }
+
     function isGudepBiodataEditLocked() {
       let lockPath = /databases/$(database)/documents/appConfig/registrationLock;
       let baPath = /databases/$(database)/documents/gudepValidations/$(request.auth.uid);
       return (
         exists(lockPath) &&
+        ('payload' in get(lockPath).data) &&
+        get(lockPath).data.payload is map &&
         get(lockPath).data.payload.get('validationClosed', false) == true
       ) || (
-        exists(baPath) && get(baPath).data.locked == true
+        exists(baPath) &&
+        get(baPath).data.get('locked', false) == true
       );
     }
 
@@ -1184,30 +1222,7 @@ service cloud.firestore {
             isStaffReviewer() &&
             isValidStaffParticipantUpdate(existing(), incoming())
           ) || (
-            isValidParticipant(incoming()) &&
-            incoming().id == existing().id &&
-            incoming().ownerUid == existing().ownerUid &&
-            incoming().createdAt == existing().createdAt &&
-            existing().ownerUid == request.auth.uid &&
-            incoming().status == existing().status &&
-            incoming().noRegistrasi == existing().noRegistrasi &&
-            incoming().golongan == existing().golongan &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'namaLengkap',
-              'gender',
-              'tempatLahir',
-              'tanggalLahir',
-              'ntaKta',
-              'kwarran',
-              'gudepNomor',
-              'namaPangkalan',
-              'namaPembina',
-              'noHpPembina',
-              'adminEvaluations',
-              'gelarKaryaJudul',
-              'klarifikasiNote',
-              'updatedAt'
-            ]) &&
+            isValidOwnerParticipantUpdate(existing(), incoming()) &&
             (
               !incoming().diff(existing()).affectedKeys().hasAny([
                 'namaLengkap',

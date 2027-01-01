@@ -1292,19 +1292,27 @@ export async function pushParticipantGudepBiodataPatch(
         ]);
         const isValClosed = Boolean(lockSnap?.exists() && lockSnap.data()?.payload?.validationClosed);
         const isBaLocked = Boolean(baSnap?.exists() && baSnap.data()?.locked);
-        const ownerMismatch = Boolean(pSnap?.exists() && pSnap.data()?.ownerUid !== uid);
+        const docExists = Boolean(pSnap?.exists());
+        const ownerUid = docExists ? String(pSnap?.data()?.ownerUid || '') : '';
+        const ownerMismatch = docExists && ownerUid !== uid;
         if (isBaLocked) {
           message =
             'Edit data peserta terkunci karena BA Validasi Data Peserta sudah dicetak/disahkan oleh Gudep.';
         } else if (isValClosed) {
           message =
             'Edit data peserta terkunci karena Masa Validasi pasca-kelulusan sudah ditutup oleh Admin Kwarcab.';
+        } else if (!pSnap) {
+          message =
+            'Akun Gudep ini tidak memiliki izin membaca dokumen peserta tersebut di Cloud Firestore. Pastikan akun Gudep sudah masuk ulang dengan akun Google yang sama saat pendaftaran.';
+        } else if (!docExists) {
+          message =
+            'Data peserta belum tersimpan di server Cloud Firestore (hanya ada di perangkat lokal). Hubungi Admin Kwarcab atau muat ulang halaman.';
         } else if (ownerMismatch) {
           message =
             'Peserta ini didaftarkan melalui akun berbeda sehingga tidak dapat diedit oleh akun Gudep ini. Hubungi Admin Kwarcab untuk perubahan data.';
         } else {
           message =
-            'Perubahan ditolak oleh Cloud Firestore. Pastikan akun Gudep Anda sudah masuk ulang dan data valid, lalu coba simpan kembali.';
+            `Perubahan ditolak oleh aturan Cloud Firestore (${code}). Pastikan akun Gudep sudah masuk ulang lalu coba kembali.`;
         }
       } catch {
         message =
