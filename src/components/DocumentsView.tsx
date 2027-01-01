@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Printer, QrCode, RefreshCw } from 'lucide-react';
+import { CheckSquare, Printer, QrCode, RefreshCw, Search, Square } from 'lucide-react';
 import { DEFAULT_APP_SETTINGS } from '../data/roleConfig';
 import { GOLONGAN_ORDER, SOP_DATA, STATUS_META } from '../data/sopData';
 import {
   buildCertificateVerifyUrl,
   CERTIFICATE_THEMES,
+  isCertificateEligibleStatus,
 } from '../lib/certificateVerify';
 import type { AppSettings, Golongan, Participant } from '../types';
 import { GarudaCertificate } from './GarudaCertificate';
@@ -27,6 +28,7 @@ interface DocumentsViewProps {
   appSettings?: AppSettings;
   pelantikanDate?: string;
   onOpenVerify?: () => void;
+  canBulkPrintCerts?: boolean;
   canSyncPublicQr?: boolean;
   onSyncPublicQr?: () => Promise<void>;
 }
@@ -49,6 +51,7 @@ export function DocumentsView({
   appSettings = DEFAULT_APP_SETTINGS,
   pelantikanDate,
   onOpenVerify,
+  canBulkPrintCerts = false,
   canSyncPublicQr = false,
   onSyncPublicQr,
 }: DocumentsViewProps) {
@@ -65,6 +68,18 @@ export function DocumentsView({
   const [idRoleFilter, setIdRoleFilter] = useState<'both' | 'PESERTA' | 'ORANG TUA'>('both');
   const [useHyphen, setUseHyphen] = useState<boolean>(false);
   const [syncingQr, setSyncingQr] = useState<boolean>(false);
+
+  // Certificate bulk print controls (Admin Kwarcab & Super Admin)
+  const [certPrintMode, setCertPrintMode] = useState<'single' | 'bulk'>('single');
+  const [certGolonganFilter, setCertGolonganFilter] = useState<'semua' | Golongan>('semua');
+  const [certKwarranFilter, setCertKwarranFilter] = useState<string>('semua');
+  const [certStatusFilter, setCertStatusFilter] = useState<'eligible' | 'dilantik' | 'semua'>(
+    'eligible'
+  );
+  const [certSearch, setCertSearch] = useState<string>('');
+  const [excludedCertIds, setExcludedCertIds] = useState<Set<string>>(() => new Set());
+  const [showAllCertPreviews, setShowAllCertPreviews] = useState<boolean>(false);
+  const [showCertChecklist, setShowCertChecklist] = useState<boolean>(false);
 
   useEffect(() => {
     if (initialParticipantId) {
@@ -175,6 +190,66 @@ export function DocumentsView({
     [filteredIdParticipants]
   );
 
+  const availableKwarrans = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of scoped) {
+      const k = (p.kwarran || '').trim();
+      if (k) set.add(k);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+  }, [scoped]);
+
+  const bulkCertCandidates = useMemo(() => {
+    const q = certSearch.trim().toLowerCase();
+    return scoped.filter((p) => {
+      if (certGolonganFilter !== 'semua' && p.golongan !== certGolonganFilter) return false;
+      if (certKwarranFilter !== 'semua' && (p.kwarran || '').trim() !== certKwarranFilter) {
+        return false;
+      }
+      if (certStatusFilter === 'dilantik' && p.status !== 'dilantik') return false;
+      if (certStatusFilter === 'eligible' && !isCertificateEligibleStatus(p.status)) {
+        return false;
+      }
+      if (q) {
+        const hay = `${p.namaLengkap} ${p.noRegistrasi} ${p.namaPangkalan} ${p.kwarran}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [scoped, certGolonganFilter, certKwarranFilter, certStatusFilter, certSearch]);
+
+  const bulkCertSelected = useMemo(
+    () => bulkCertCandidates.filter((p) => !excludedCertIds.has(p.id)),
+    [bulkCertCandidates, excludedCertIds]
+  );
+
+  const isBulkCertActive = canBulkPrintCerts && docType === 'sertifikat' && certPrintMode === 'bulk';
+
+  function toggleCertExcluded(id: string) {
+    setExcludedCertIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function selectAllBulkCerts() {
+    setExcludedCertIds((prev) => {
+      const next = new Set(prev);
+      for (const p of bulkCertCandidates) next.delete(p.id);
+      return next;
+    });
+  }
+
+  function clearAllBulkCerts() {
+    setExcludedCertIds((prev) => {
+      const next = new Set(prev);
+      for (const p of bulkCertCandidates) next.add(p.id);
+      return next;
+    });
+  }
+
   return (
     <div className="space-y-6">
       {/* Toolbar (hidden when printing) */}
@@ -194,10 +269,13 @@ export function DocumentsView({
 
         <button
           onClick={() => window.print()}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] whitespace-nowrap shrink-0 cursor-pointer"
+          disabled={isBulkCertActive && bulkCertSelected.length === 0}
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#231A16] text-white hover:bg-[#3B2E28] disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Printer className="w-4 h-4" />
-          Cetak / Simpan PDF
+          {isBulkCertActive
+            ? `Cetak Massal (${bulkCertSelected.length} Sertifikat)`
+            : 'Cetak / Simpan PDF'}
         </button>
       </div>
 
@@ -230,22 +308,24 @@ export function DocumentsView({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-medium text-stone-600 whitespace-nowrap">
-            Pilih Peserta:
-          </label>
-          <select
-            value={participant.id}
-            onChange={(e) => setSelectedId(e.target.value)}
-            className="px-3 py-2 text-xs font-medium border border-stone-300 bg-white min-w-[240px]"
-          >
-            {(scoped.length > 0 ? scoped : participants).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.noRegistrasi} — {p.namaLengkap} ({p.golongan})
-              </option>
-            ))}
-          </select>
-        </div>
+        {!isBulkCertActive && (
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-stone-600 whitespace-nowrap">
+              Pilih Peserta:
+            </label>
+            <select
+              value={participant.id}
+              onChange={(e) => setSelectedId(e.target.value)}
+              className="px-3 py-2 text-xs font-medium border border-stone-300 bg-white min-w-[240px]"
+            >
+              {(scoped.length > 0 ? scoped : participants).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.noRegistrasi} — {p.namaLengkap} ({p.golongan})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Contextual Notice if participant not yet at stage */}
@@ -382,7 +462,34 @@ export function DocumentsView({
       {docType === 'sertifikat' && (
         <div className="no-print space-y-3 border border-stone-200 bg-white p-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-stone-700">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-stone-700">
+              {canBulkPrintCerts && (
+                <div className="flex flex-wrap items-center gap-1.5 mr-2">
+                  <span className="font-semibold text-stone-500">Mode Cetak:</span>
+                  <button
+                    type="button"
+                    onClick={() => setCertPrintMode('single')}
+                    className={`px-3 py-1.5 text-xs font-medium border cursor-pointer ${
+                      certPrintMode === 'single'
+                        ? 'bg-[#231A16] text-white border-[#231A16]'
+                        : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                    }`}
+                  >
+                    1 Peserta
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCertPrintMode('bulk')}
+                    className={`px-3 py-1.5 text-xs font-medium border cursor-pointer ${
+                      certPrintMode === 'bulk'
+                        ? 'bg-[#231A16] text-white border-[#231A16]'
+                        : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                    }`}
+                  >
+                    Cetak Massal (A4)
+                  </button>
+                </div>
+              )}
               <span className="font-semibold text-stone-500">Warna Sertifikat:</span>
               {GOLONGAN_ORDER.map((g) => (
                 <span key={g} className="inline-flex items-center gap-1.5 font-medium">
@@ -427,7 +534,173 @@ export function DocumentsView({
             </div>
           </div>
 
-          {!isEligibleForCert && (
+          {isBulkCertActive && (
+            <div className="pt-3 border-t border-stone-200 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-stone-600 block">
+                    Filter Golongan
+                  </span>
+                  <select
+                    value={certGolonganFilter}
+                    onChange={(e) => setCertGolonganFilter(e.target.value as 'semua' | Golongan)}
+                    className="w-full px-2.5 py-1.5 border border-stone-300 bg-white text-xs"
+                  >
+                    <option value="semua">Semua Golongan ({scoped.length})</option>
+                    {GOLONGAN_ORDER.map((g) => (
+                      <option key={g} value={g}>
+                        {g} — {CERTIFICATE_THEMES[g].colorName} (
+                        {scoped.filter((p) => p.golongan === g).length})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-stone-600 block">
+                    Filter Kwarran
+                  </span>
+                  <select
+                    value={certKwarranFilter}
+                    onChange={(e) => setCertKwarranFilter(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-stone-300 bg-white text-xs"
+                  >
+                    <option value="semua">Semua Kwarran ({availableKwarrans.length})</option>
+                    {availableKwarrans.map((k) => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-stone-600 block">
+                    Filter Status Peserta
+                  </span>
+                  <select
+                    value={certStatusFilter}
+                    onChange={(e) =>
+                      setCertStatusFilter(e.target.value as 'eligible' | 'dilantik' | 'semua')
+                    }
+                    className="w-full px-2.5 py-1.5 border border-stone-300 bg-white text-xs"
+                  >
+                    <option value="eligible">Lulus / Tervalidasi / Dilantik</option>
+                    <option value="dilantik">Hanya Resmi Dilantik</option>
+                    <option value="semua">Semua Status (termasuk Draf)</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-stone-600 block">
+                    Cari Peserta / Pangkalan
+                  </span>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={certSearch}
+                      onChange={(e) => setCertSearch(e.target.value)}
+                      placeholder="Nama, No. Reg, Gudep..."
+                      className="w-full pl-8 pr-2.5 py-1.5 border border-stone-300 bg-white text-xs"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 text-[11px] text-stone-600">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>
+                    Siap cetak:{' '}
+                    <strong className="text-stone-900">
+                      {bulkCertSelected.length} dari {bulkCertCandidates.length} peserta
+                    </strong>{' '}
+                    ({bulkCertSelected.length} halaman A4)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCertChecklist((v) => !v)}
+                    className="font-semibold text-amber-900 underline cursor-pointer"
+                  >
+                    {showCertChecklist ? 'Sembunyikan Daftar Pilih' : 'Pilih Peserta Tertentu'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={selectAllBulkCerts}
+                    className="inline-flex items-center gap-1 px-2 py-1 border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 cursor-pointer"
+                  >
+                    <CheckSquare className="w-3 h-3" />
+                    Pilih Semua
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearAllBulkCerts}
+                    className="inline-flex items-center gap-1 px-2 py-1 border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 cursor-pointer"
+                  >
+                    <Square className="w-3 h-3" />
+                    Kosongkan
+                  </button>
+                </div>
+              </div>
+
+              {showCertChecklist && (
+                <div className="max-h-52 overflow-y-auto border border-stone-200 bg-stone-50 divide-y divide-stone-200/80">
+                  {bulkCertCandidates.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-stone-500">
+                      Tidak ada peserta sesuai filter yang dipilih.
+                    </div>
+                  ) : (
+                    bulkCertCandidates.map((p) => {
+                      const checked = !excludedCertIds.has(p.id);
+                      return (
+                        <label
+                          key={p.id}
+                          className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-white cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleCertExcluded(p.id)}
+                              className="accent-[#231A16] shrink-0"
+                            />
+                            <span className="min-w-0">
+                              <span className="font-semibold text-stone-900 truncate block">
+                                {p.namaLengkap}
+                              </span>
+                              <span className="text-[10.5px] text-stone-500 font-mono truncate block">
+                                {p.noRegistrasi} · {p.namaPangkalan} ({p.kwarran})
+                              </span>
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-2 shrink-0">
+                            <span
+                              className="px-1.5 py-0.5 text-[10px] font-bold border rounded-xs"
+                              style={{
+                                color: CERTIFICATE_THEMES[p.golongan].textAccent,
+                                backgroundColor: CERTIFICATE_THEMES[p.golongan].softBg,
+                                borderColor: CERTIFICATE_THEMES[p.golongan].softBorder,
+                              }}
+                            >
+                              {p.golongan}
+                            </span>
+                            <span className="text-[10px] text-stone-500 hidden sm:inline">
+                              {STATUS_META[p.status].label}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isBulkCertActive && !isEligibleForCert && (
             <div className="px-3.5 py-2.5 border border-amber-200 bg-amber-50 rounded-lg text-xs text-amber-900">
               Catatan: Status peserta saat ini adalah{' '}
               <strong>{STATUS_META[participant.status].label}</strong>. E-Sertifikat resmi terbit
@@ -618,12 +891,58 @@ export function DocumentsView({
           </div>
         )}
 
-        {docType === 'sertifikat' && (
+        {docType === 'sertifikat' && !isBulkCertActive && (
           <GarudaCertificate
             participant={participant}
             appSettings={appSettings}
             defaultPelantikanDate={pelantikanDate}
           />
+        )}
+
+        {isBulkCertActive && (
+          <div className="certificate-bulk-print-root w-full flex flex-col items-center gap-8">
+            {bulkCertSelected.length === 0 ? (
+              <div className="no-print p-8 bg-white border border-stone-300 text-xs text-stone-600 text-center max-w-md">
+                Tidak ada sertifikat yang dipilih untuk dicetak massal. Ubah filter status/golongan
+                atau centang peserta di panel atas.
+              </div>
+            ) : (
+              <>
+                {bulkCertSelected.map((p, idx) => {
+                  const hiddenOnScreen = !showAllCertPreviews && idx >= 3;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`certificate-bulk-page w-full flex flex-col items-center gap-2 ${
+                        hiddenOnScreen ? 'hidden print:block' : ''
+                      }`}
+                    >
+                      <div className="no-print text-[11px] font-semibold text-stone-600">
+                        Halaman {idx + 1} / {bulkCertSelected.length} — {p.namaLengkap} ({p.golongan} ·{' '}
+                        {p.noRegistrasi})
+                      </div>
+                      <GarudaCertificate
+                        participant={p}
+                        appSettings={appSettings}
+                        defaultPelantikanDate={pelantikanDate}
+                      />
+                    </div>
+                  );
+                })}
+                {bulkCertSelected.length > 3 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllCertPreviews((v) => !v)}
+                    className="no-print px-4 py-2 text-xs font-semibold border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 cursor-pointer"
+                  >
+                    {showAllCertPreviews
+                      ? 'Ringkas Pratinjau (3 Halaman Pertama)'
+                      : `Tampilkan Semua Pratinjau (${bulkCertSelected.length} Halaman)`}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         )}
       </div>
     </div>

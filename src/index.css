@@ -151,4 +151,25 @@
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+
+  .certificate-bulk-print-root {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    gap: 0 !important;
+  }
+
+  .certificate-bulk-page {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .certificate-bulk-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
 }

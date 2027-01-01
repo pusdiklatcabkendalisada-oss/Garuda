@@ -3921,6 +3921,7 @@ export default function App() {
                 setVerifyInitialCode('');
                 setVerifyModalOpen(true);
               }}
+              canBulkPrintCerts={role === 'super_admin' || role === 'admin_kwarcab'}
               canSyncPublicQr={role === 'super_admin' || role === 'admin_kwarcab'}
               onSyncPublicQr={async () => {
                 try {
