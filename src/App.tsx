@@ -1287,6 +1287,11 @@ export default function App() {
         : currentUser.role === 'pelatih_pusdik'
           ? `Penugasan Penilai Admin (${scopedParticipants.length} peserta)${batchSuffix}`
           : 'Seluruh Kwartir Ranting Bojonegoro';
+  const dashboardParticipants = activeBatchId
+    ? scopedParticipants.filter((p) => p.batchId === activeBatchId)
+    : [];
+  const dashboardScopeText =
+    currentUser && isAdminRole ? `${scopeText}${batchSuffix}` : scopeText;
 
   function performLogout(reason: 'manual' | 'idle') {
     setCurrentUserId(null);
@@ -4036,9 +4041,9 @@ export default function App() {
           {activeTab === 'beranda' && (
             <DashboardView
               role={role}
-              participants={scopedParticipants}
+              participants={dashboardParticipants}
               stages={stages}
-              scopeText={scopeText}
+              scopeText={dashboardScopeText}
               appSettings={appSettings}
               onNavigate={handleNavigate}
               onOpenRegister={handleOpenRegister}
